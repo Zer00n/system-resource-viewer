@@ -167,7 +167,7 @@ jobs:
 
       # The runner is a throwaway VM with the built-in Sysmon feature off: exercise the real
       # one-click enable, then check that network events reach the page.
-      - name: Sysmon one-click enable and network view
+      - name: Sysmon one-click enable, network view, system changes
         shell: pwsh
         run: |
           $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
@@ -181,6 +181,15 @@ jobs:
             for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
               try { $null = Invoke-RestMethod "$base/api/info" -Headers $h; $ok = $true } catch { Start-Sleep -Milliseconds 500 }
             }
+            # Baseline of installed software, services, tasks and startup items before changing anything.
+            $scanned = $false
+            for ($i = 0; $i -lt 60 -and -not $scanned; $i++) {
+              $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+              if ($r.StatusCode -eq 200) { $scanned = $true; Write-Host "inventory baseline: $($r.Content)" } else { Start-Sleep -Seconds 2 }
+            }
+            if (-not $scanned) { throw "inventory scan did not run" }
+            $scanStart = (Get-Date).ToUniversalTime().AddSeconds(-5).ToString("o")
+
             $res = Invoke-WebRequest "$base/api/sysmon/apply" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 900
             $body = $res.Content | ConvertFrom-Json
             Write-Host "apply: HTTP $($res.StatusCode) $($body.error) -> $($body.plan.stage)"
@@ -217,6 +226,21 @@ jobs:
             if (-not ($names -match "example\.com|github\.com")) { throw "expected example.com or github.com among destinations: $($names -join ', ')" }
             $preview = Invoke-RestMethod "$base/api/llm/preview" -Method Post -ContentType "application/json" -Headers $h -Body (@{ from = $from; to = $to } | ConvertTo-Json)
             if ($preview.user -notmatch "联网的程序") { throw "model preview has no network section" }
+
+            # Something for every kind to notice: Sysmon added a service and a driver above.
+            Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SrvCiStartup" -Value "C:\Windows\System32\notepad.exe"
+            Register-ScheduledTask -TaskName "SrvCiTask" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
+              -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(1)) | Out-Null
+            $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+            Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
+            $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
+            $inv = Invoke-RestMethod "$base/api/inventory?from=$scanStart&to=$to" -Headers $h
+            Write-Host "watched: $(($inv.kinds | ForEach-Object { "$($_.kind) $($_.count)" }) -join ', ')"
+            foreach ($c in $inv.changes) { Write-Host "  $($c.change) $($c.item.kind): $($c.item.name) | $($c.item.path) | $($c.item.detail)" }
+            $seen = @($inv.changes | Where-Object change -eq "added" | ForEach-Object { "$($_.item.kind):$($_.item.key)" })
+            foreach ($want in "service:Sysmon", "driver:SysmonDrv", "startup:HKCU\Run\SrvCiStartup", "task:\SrvCiTask") {
+              if (-not ($seen -contains $want)) { throw "expected '$want' among added items: $($seen -join ', ')" }
+            }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }

@@ -15,12 +15,12 @@ namespace Srv.Web;
 public static partial class LlmPrompt
 {
     public const string DefaultSystemPrompt = """
-        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、新启动的进程，以及每个程序的网络连接和 DNS 查询（连了哪些域名或地址）。下面会给出某个时段的汇总数据。
+        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、新启动的进程，以及每个程序的网络连接和 DNS 查询（连了哪些域名或地址），还有期间系统新增或变更的软件、服务、驱动、计划任务和启动项。下面会给出某个时段的汇总数据。
 
         请用中文回答，按下面的顺序：
         1. 一句话结论：这段时间硬盘主要在忙什么。
         2. 主要来源：逐个说明占比较大的程序是什么软件、它在那些目录里大概在做什么（同步、缓存、索引、更新、日志等），这种行为是否正常。
-        3. 值得注意的地方：计划任务、系统维护、更新程序、不常见的路径或启动关系、不常见的联网对象。如果有看起来可疑的进程，说明理由和核实办法；没有就直接说没有。
+        3. 值得注意的地方：计划任务、系统维护、更新程序、不常见的路径或启动关系、不常见的联网对象、新装的软件或新增的服务、计划任务、启动项。如果有看起来可疑的进程，说明理由和核实办法；没有就直接说没有。
         4. 建议：如果用户想让硬盘安静一些，可以怎么做（关闭或推迟同步、调整计划任务、排除目录等），每条建议说明影响。
 
         只根据给出的数据判断。数据不足以下结论时，要明确说“不确定”，并说明还需要看什么。不要编造数据里没有的程序或数字。
@@ -33,7 +33,8 @@ public static partial class LlmPrompt
         IReadOnlyList<AwayReport> awayPeriods,
         IReadOnlyList<SeriesPoint> series,
         Func<DateTime, DateTime>? toLocal = null,
-        NetworkReport? network = null)
+        NetworkReport? network = null,
+        IReadOnlyList<InventoryChange>? systemChanges = null)
     {
         toLocal ??= t => t.ToLocalTime();
         var sb = new StringBuilder();
@@ -108,6 +109,7 @@ public static partial class LlmPrompt
         }
 
         Network(sb, network);
+        SystemChanges(sb, systemChanges, toLocal);
         return sb.ToString();
     }
 
@@ -137,6 +139,42 @@ public static partial class LlmPrompt
             sb.AppendLine(inv, $"- 另有 {network.ProgramCount - 12} 个程序未列出");
         }
     }
+
+    private static void SystemChanges(StringBuilder sb, IReadOnlyList<InventoryChange>? changes, Func<DateTime, DateTime> toLocal)
+    {
+        if (changes is null || changes.Count == 0)
+        {
+            return;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        sb.AppendLine();
+        sb.AppendLine(inv, $"期间系统里新增、移除或变更的项目（软件、服务、驱动、计划任务、启动项，共 {changes.Count} 项）：");
+        foreach (var c in changes.Take(40))
+        {
+            var what = c.Change switch { InventoryDiff.Added => "新增", InventoryDiff.Removed => "移除", _ => "变更" };
+            var path = c.Item.Path is null ? string.Empty : "，" + Mask(c.Item.Path);
+            var detail = c.Change == InventoryDiff.Changed && c.OldDetail != c.Item.Detail
+                ? $"，{c.OldDetail} → {c.Item.Detail}"
+                : c.Item.Detail is null ? string.Empty : "，" + c.Item.Detail;
+            sb.AppendLine(inv, $"- {toLocal(c.TimeUtc):MM-dd HH:mm} {what}{KindName(c.Item.Kind)}：{c.Item.Name}{path}{detail}");
+        }
+
+        if (changes.Count > 40)
+        {
+            sb.AppendLine(inv, $"- 另有 {changes.Count - 40} 项未列出");
+        }
+    }
+
+    public static string KindName(string kind) => kind switch
+    {
+        InventoryKind.Software => "软件",
+        InventoryKind.Service => "服务",
+        InventoryKind.Driver => "驱动",
+        InventoryKind.Task => "计划任务",
+        InventoryKind.Startup => "启动项",
+        _ => kind,
+    };
 
     /// <summary>Replaces a private, loopback or link-local IP address with a placeholder; leaves names and public addresses.</summary>
     public static string MaskAddress(string nameOrIp)

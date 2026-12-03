@@ -193,3 +193,13 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
   #starts td { word-break: break-all; }
   #starts th:nth-child(4), #starts td:nth-child(4) { display: none; }
 }
+
+#inv-card .path { color: var(--muted); font-size: 12px; word-break: break-all; }
+#inv-card td b { font-weight: 600; word-break: break-all; }
+#inv-card table + p, #inv-dated p { margin-top: 12px; }
+.tag-added { color: #fff; background: #2e9d5b; border-color: #2e9d5b; }
+.tag-removed { color: #fff; background: #c24a3a; border-color: #c24a3a; }
+.tag-changed { color: #fff; background: #c27c1a; border-color: #c27c1a; }
+@media (max-width: 600px) {
+  #inv-card th:nth-child(4), #inv-card td:nth-child(4) { display: none; }
+}
