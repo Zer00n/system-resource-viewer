@@ -56,7 +56,7 @@ public sealed record SeriesPoint(
     double CoveredSeconds);
 
 /// <summary>Reads the daily databases and builds <see cref="AwayReport"/>s.</summary>
-public sealed class AwayReportBuilder(string dataDir)
+public sealed partial class AwayReportBuilder(string dataDir)
 {
     /// <summary>
     /// Finds away periods between <paramref name="fromUtc"/> and <paramref name="toUtc"/> and builds a report for each.

@@ -15,7 +15,7 @@ namespace Srv.Storage;
 /// </remarks>
 public sealed class SqliteWindowStore : IDisposable
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
     public const string FilePrefix = "srv-";
     public const string FileSuffix = ".db";
 
@@ -87,6 +87,7 @@ public sealed class SqliteWindowStore : IDisposable
         WriteProcesses(connection, tx, windowId, "disk", report.TopDiskProcesses);
         WriteProcesses(connection, tx, windowId, "file", report.TopFileProcesses);
         WriteSysmon(connection, tx, windowId, context.Sysmon);
+        WriteNetwork(connection, tx, windowId, context.Sysmon);
 
         tx.Commit();
         return windowId;
@@ -185,6 +186,55 @@ public sealed class SqliteWindowStore : IDisposable
             cmd.Parameters.AddWithValue("$parent", (object?)s.ParentImage ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$user", (object?)s.User ?? DBNull.Value);
             cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static void WriteNetwork(SqliteConnection c, SqliteTransaction tx, long windowId, SysmonSummary sysmon)
+    {
+        if (sysmon.Connections.Count > 0)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO network_connections (window_id, process_name, process_path, protocol, outbound,
+                    remote_ip, remote_port, remote_host, count, first_utc, last_utc)
+                VALUES ($w, $name, $path, $proto, $out, $ip, $port, $host, $n, $first, $last);
+                """;
+            var p = Params(cmd, "$w", "$name", "$path", "$proto", "$out", "$ip", "$port", "$host", "$n", "$first", "$last");
+            foreach (var f in sysmon.Connections)
+            {
+                Set(p, windowId, FileName(f.Image), f.Image, f.Protocol, f.Outbound ? 1 : 0, f.RemoteIp, f.Port,
+                    f.RemoteHost, f.Count, Iso(f.FirstUtc), Iso(f.LastUtc));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        if (sysmon.DnsQueries.Count > 0)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO dns_queries (window_id, process_name, process_path, query_name, status, addresses,
+                    count, first_utc, last_utc)
+                VALUES ($w, $name, $path, $q, $status, $addr, $n, $first, $last);
+                """;
+            var p = Params(cmd, "$w", "$name", "$path", "$q", "$status", "$addr", "$n", "$first", "$last");
+            foreach (var l in sysmon.DnsQueries)
+            {
+                Set(p, windowId, FileName(l.Image), l.Image, l.QueryName, l.Status, l.Addresses, l.Count, Iso(l.FirstUtc), Iso(l.LastUtc));
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+
+    private static SqliteParameter[] Params(SqliteCommand cmd, params string[] names) =>
+        names.Select(n => cmd.Parameters.Add(new SqliteParameter { ParameterName = n })).ToArray();
+
+    private static void Set(SqliteParameter[] p, params object?[] values)
+    {
+        for (var i = 0; i < p.Length; i++)
+        {
+            p[i].Value = values[i] ?? DBNull.Value;
         }
     }
 

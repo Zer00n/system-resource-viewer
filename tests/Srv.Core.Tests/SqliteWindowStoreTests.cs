@@ -92,7 +92,7 @@ public sealed class SqliteWindowStoreTests : IDisposable
         var counts = Query(file, "SELECT event_id, count FROM sysmon_counts ORDER BY event_id");
         Assert.Equal(new[] { 1L, 3L }, counts.Select(r => (long)r[0]!));
 
-        Assert.Equal("1", Query(file, "SELECT value FROM meta WHERE key = 'schema_version'")[0][0]);
+        Assert.Equal(SqliteWindowStore.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture), Query(file, "SELECT value FROM meta WHERE key = 'schema_version'")[0][0]);
     }
 
     [Fact]

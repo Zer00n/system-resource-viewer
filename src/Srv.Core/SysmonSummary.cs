@@ -17,6 +17,12 @@ public sealed record SysmonSummary(
     public static SysmonSummary Empty { get; } =
         new(new Dictionary<int, int>(), Array.Empty<SysmonProcessStart>());
 
+    /// <summary>Network connections, one entry per program and remote end.</summary>
+    public IReadOnlyList<NetworkFlow> Connections { get; init; } = [];
+
+    /// <summary>DNS queries, one entry per program and name.</summary>
+    public IReadOnlyList<DnsLookup> DnsQueries { get; init; } = [];
+
     /// <summary>Short names for the event IDs this project subscribes to.</summary>
     public static string EventName(int id) => id switch
     {
@@ -33,13 +39,23 @@ public sealed record SysmonSummary(
 
 /// <summary>
 /// Collects Sysmon events between flushes. Thread-safe.
-/// Keeps at most <c>maxProcessStarts</c> process starts per window so memory stays bounded.
+/// Keeps at most <c>maxProcessStarts</c> process starts and <c>maxFlows</c> distinct connections
+/// and DNS names per window, so memory stays bounded; the counts still include everything.
 /// </summary>
-public sealed class SysmonWindow(int maxProcessStarts = 20)
+/// <remarks>
+/// DNS answers are remembered across windows (up to <see cref="MaxAddresses"/>) so a connection to
+/// a bare IP can be shown with the name the program looked up.
+/// </remarks>
+public sealed class SysmonWindow(int maxProcessStarts = 20, int maxFlows = 1000)
 {
+    public const int MaxAddresses = 20_000;
+
     private readonly object _gate = new();
+    private readonly Dictionary<string, string> _names = new(StringComparer.Ordinal);
     private Dictionary<int, int> _counts = new();
     private List<SysmonProcessStart> _starts = new();
+    private Dictionary<(string, string, bool, string, int), NetworkFlow> _flows = new();
+    private Dictionary<(string, string), DnsLookup> _lookups = new();
 
     public void Count(int eventId)
     {
@@ -61,13 +77,79 @@ public sealed class SysmonWindow(int maxProcessStarts = 20)
         }
     }
 
+    public void AddConnection(SysmonConnection c)
+    {
+        lock (_gate)
+        {
+            _counts[3] = _counts.GetValueOrDefault(3) + 1;
+            var key = (c.Image.ToUpperInvariant(), c.Protocol, c.Outbound, c.RemoteIp, c.Port);
+            if (_flows.TryGetValue(key, out var f))
+            {
+                _flows[key] = f with
+                {
+                    Count = f.Count + 1,
+                    FirstUtc = c.TimestampUtc < f.FirstUtc ? c.TimestampUtc : f.FirstUtc,
+                    LastUtc = c.TimestampUtc > f.LastUtc ? c.TimestampUtc : f.LastUtc,
+                    RemoteHost = f.RemoteHost ?? c.RemoteHost,
+                };
+            }
+            else if (_flows.Count < maxFlows)
+            {
+                // The name the program looked up beats Sysmon's reverse-lookup name (often a CDN node).
+                var host = _names.GetValueOrDefault(c.RemoteIp) ?? c.RemoteHost;
+                _flows[key] = new NetworkFlow(c.Image, c.Protocol, c.Outbound, c.RemoteIp, c.Port, host, 1, c.TimestampUtc, c.TimestampUtc);
+            }
+        }
+    }
+
+    public void AddDnsQuery(SysmonDnsQuery q)
+    {
+        lock (_gate)
+        {
+            _counts[22] = _counts.GetValueOrDefault(22) + 1;
+            if (q.Addresses.Count > 0 && _names.Count + q.Addresses.Count > MaxAddresses)
+            {
+                _names.Clear();
+            }
+
+            foreach (var ip in q.Addresses)
+            {
+                _names[ip] = q.QueryName;
+            }
+
+            var key = (q.Image.ToUpperInvariant(), q.QueryName.ToLowerInvariant());
+            var addresses = q.Addresses.Count == 0 ? null : string.Join(";", q.Addresses.Take(4));
+            if (_lookups.TryGetValue(key, out var l))
+            {
+                _lookups[key] = l with
+                {
+                    Count = l.Count + 1,
+                    Status = q.Status == 0 ? 0 : l.Status,
+                    Addresses = addresses ?? l.Addresses,
+                    FirstUtc = q.TimestampUtc < l.FirstUtc ? q.TimestampUtc : l.FirstUtc,
+                    LastUtc = q.TimestampUtc > l.LastUtc ? q.TimestampUtc : l.LastUtc,
+                };
+            }
+            else if (_lookups.Count < maxFlows)
+            {
+                _lookups[key] = new DnsLookup(q.Image, q.QueryName, q.Status, addresses, 1, q.TimestampUtc, q.TimestampUtc);
+            }
+        }
+    }
+
     public SysmonSummary Flush()
     {
         lock (_gate)
         {
-            var summary = new SysmonSummary(_counts, _starts);
+            var summary = new SysmonSummary(_counts, _starts)
+            {
+                Connections = _flows.Values.ToList(),
+                DnsQueries = _lookups.Values.ToList(),
+            };
             _counts = new Dictionary<int, int>();
             _starts = new List<SysmonProcessStart>();
+            _flows = new();
+            _lookups = new();
             return summary;
         }
     }

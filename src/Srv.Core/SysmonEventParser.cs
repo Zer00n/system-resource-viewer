@@ -25,6 +25,49 @@ public sealed record SysmonEvent(int EventId, DateTime TimestampUtc, IReadOnlyDi
             Get("ParentImage"),
             Get("User"));
     }
+
+    /// <summary>Builds a connection from an event ID 3, or returns null for other events or bad data.</summary>
+    public SysmonConnection? AsConnection()
+    {
+        if (EventId != 3)
+        {
+            return null;
+        }
+
+        // "Initiated" is true when this PC opened the connection; the remote end is then the destination.
+        var outbound = !string.Equals(Get("Initiated"), "false", StringComparison.OrdinalIgnoreCase);
+        var ip = SysmonNetwork.NormalizeIp(outbound ? Get("DestinationIp") : Get("SourceIp"));
+        if (ip is null)
+        {
+            return null;
+        }
+
+        var host = outbound ? Get("DestinationHostname") : Get("SourceHostname");
+        return new SysmonConnection(
+            TimestampUtc,
+            Get("Image") ?? "?",
+            (Get("Protocol") ?? "?").ToLowerInvariant(),
+            outbound,
+            ip,
+            SysmonNetwork.Int(Get("DestinationPort")),
+            host is null or "-" ? null : host);
+    }
+
+    /// <summary>Builds a DNS query from an event ID 22, or returns null for other events.</summary>
+    public SysmonDnsQuery? AsDnsQuery()
+    {
+        if (EventId != 22 || Get("QueryName") is not { } name)
+        {
+            return null;
+        }
+
+        return new SysmonDnsQuery(
+            TimestampUtc,
+            Get("Image") ?? "?",
+            name.TrimEnd('.'),
+            SysmonNetwork.Int(Get("QueryStatus")),
+            SysmonNetwork.ParseQueryResults(Get("QueryResults")));
+    }
 }
 
 /// <summary>
