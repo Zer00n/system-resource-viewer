@@ -18,6 +18,7 @@ internal sealed record Options
     public string? DataDir { get; init; } = DefaultDataDir();
     public int RetainDays { get; init; } = 7;
     public int AwayMinutes { get; init; } = 5;
+    public int? WebPort { get; init; } = Srv.Web.WebOptions.DefaultPort;
 
     /// <summary>Processes and folders kept per window in the database (the console shows fewer).</summary>
     public const int StoredProcesses = 10;
@@ -49,6 +50,7 @@ internal sealed record Options
 
         Usage: srv-collector [options]   (run from an elevated terminal)
                srv-collector report [options]   (what happened while you were away; see report --help)
+               srv-collector web [options]      (charts in the browser without collecting; see web --help)
 
           --interval <sec>        Window length in seconds (default 10)
           --top <n>               Processes shown per window (default 5)
@@ -61,7 +63,9 @@ internal sealed record Options
           --data-dir <path>       Folder for the daily SQLite files (default D:\SystemResourceViewer\data
                                   when D: exists, else %ProgramData%\SystemResourceViewer\data)
           --retain-days <n>       Days of databases to keep, counting today (default 7)
-          --no-db                 Do not write the database
+          --no-db                 Do not write the database (also turns off the web UI)
+          --web-port <n>          Port of the web UI on 127.0.0.1 (default 5280)
+          --no-web                Do not start the web UI
           --away-minutes <n>      When you come back after this long idle, print what happened meanwhile
                                   (default 5; 0 turns it off; needs the database)
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
@@ -106,6 +110,8 @@ internal sealed record Options
                     "--retain-days" => o with { RetainDays = NextInt(1) },
                     "--no-db" => o with { DataDir = null },
                     "--away-minutes" => o with { AwayMinutes = NextInt(0) },
+                    "--web-port" => o with { WebPort = NextInt(1) },
+                    "--no-web" => o with { WebPort = null },
                     "--duration" => o with { DurationSeconds = NextInt(1) },
                     "--rundown-minutes" => o with { RundownMinutes = NextInt(1) },
                     "-h" or "--help" or "/?" => throw new HelpRequested(),

@@ -20,7 +20,7 @@ Sysmon 和采集器本身也会读写文件，比如 Sysmon 每分钟会反复�
 
 ## 运行
 
-需要 Windows 11、[.NET 10 SDK](https://dotnet.microsoft.com/download)，并以**管理员身份**运行，因为内核 ETW 会话需要管理员权限。
+需要 Windows 11、[.NET 10 SDK](https://dotnet.microsoft.com/download)。采集需要在**管理员终端**里运行，因为内核 ETW 会话需要管理员权限；`report` 和 `web` 两个子命令只读数据库，普通终端即可。
 
 ```powershell
 dotnet build -c Release
@@ -41,6 +41,7 @@ dotnet build -c Release
 | `--jsonl <路径>` | 每个窗口追加一行 JSON |
 | `--rundown-minutes <n>` | 每隔多少分钟重新获取一次已打开文件的名字，默认 5 |
 | `--away-minutes <n>` | 空闲超过 n 分钟算离开，回到电脑时自动打印离开期间报告，默认 5，0 表示关闭 |
+| `--web-port <n>` / `--no-web` | 网页端口（默认 5280）/ 不启动网页 |
 | `--duration <秒>` | 运行指定秒数后自动退出 |
 
 输出示例（格式示意，数值为虚构）：
@@ -81,7 +82,9 @@ sysmon -c .\config\sysmon-recommended.xml
 | --- | --- |
 | `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、报告格式化 |
 | `src/Srv.Collector` | Windows 采集器：ETW 会话、Sysmon 订阅、服务标注、空闲检测 |
-| `tests/Srv.Core.Tests` | 核心逻辑的单元测试，Linux 和 Windows 上都能跑 |
+| `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
+| `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
+| `tests/Srv.Core.Tests` | 单元测试和网页接口测试，Linux 和 Windows 上都能跑 |
 | `config/` | 推荐的 Sysmon 配置 |
 
 ## 数据库
@@ -150,6 +153,23 @@ ORDER BY mb DESC LIMIT 10;
 ```
 
 预热窗口不计入报告，原因见上一节。
+
+## Web 界面
+
+采集器运行时会同时在本机提供一个网页，启动时打印的地址形如 `http://127.0.0.1:5280/?token=…`，用浏览器打开即可。只想看历史数据、不采集时，可以单独启动网页（不需要管理员权限）：
+
+```powershell
+.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe web
+```
+
+页面包括：
+
+- 硬盘读写趋势（MB/s），灰色区域是离开电脑的时段。在图上拖动或滚轮缩放，其余部分会跟着所选时段更新。
+- 所选时段里读写最多的程序，可在物理磁盘和文件读写之间切换；点击某个程序可以看到完整路径和读写最多的目录。
+- 离开期间列表，点一条就把图表定位到那段时间。
+- 所选时段启动的程序（同一程序由同一父进程多次启动时合并成一行），以及网络连接和 DNS 查询次数。
+
+安全方面：网页只监听 127.0.0.1，局域网里的其他机器访问不到；每个请求都要带访问令牌，令牌保存在数据目录的 `web-token.txt` 里，删除这个文件后下次启动会生成新的令牌。端口用 `--web-port` 修改，`--no-web` 关闭网页。图表库 ECharts 5.6.0（Apache-2.0）随程序一起分发，不依赖外网。
 
 ## 文件名与归属
 

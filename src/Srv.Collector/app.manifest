@@ -4,8 +4,8 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- Kernel ETW sessions need administrator rights. -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- Collecting needs administrator rights (kernel ETW); the program checks and says so. `report` and `web` do not, so the manifest does not force elevation. -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

@@ -9,6 +9,11 @@ if (args.Length > 0 && args[0] == "report")
     return ReportCommand.Run(args[1..]);
 }
 
+if (args.Length > 0 && args[0] == "web")
+{
+    return await WebCommand.RunAsync(args[1..]);
+}
+
 var (options, error) = Options.Parse(args);
 if (options is null)
 {
@@ -84,6 +89,9 @@ using var store = options.DataDir is null ? null : new SqliteWindowStore(options
 Console.WriteLine(store is null
     ? "Database: off (--no-db)"
     : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
+await using var web = store is not null && options.WebPort is { } webPort
+    ? await WebCommand.StartBesideCollectorAsync(options.DataDir!, webPort)
+    : null;
 Console.WriteLine();
 
 StreamWriter? jsonl = null;

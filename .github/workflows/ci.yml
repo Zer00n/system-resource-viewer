@@ -113,3 +113,33 @@ jobs:
           & $exe report --data-dir (Join-Path $env:RUNNER_TEMP "nope")
           if ($LASTEXITCODE -ne 1) { throw "missing data folder should exit with 1, got $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
+
+      - name: Web UI
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          $proc = Start-Process $exe -ArgumentList "web","--data-dir",$db,"--port","5299" -NoNewWindow -PassThru
+          try {
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Milliseconds 500
+              $file = Join-Path $db "web-token.txt"
+              if (Test-Path $file) { $token = (Get-Content $file -Raw).Trim() }
+            }
+            if (-not $token) { throw "web-token.txt was not written" }
+            $base = "http://127.0.0.1:5299"
+            $ok = $false
+            for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
+              try { $summary = Invoke-RestMethod "$base/api/summary?hours=1" -Headers @{ "X-Srv-Token" = $token }; $ok = $true } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $ok) { throw "web UI did not answer" }
+            Write-Host "summary windows: $($summary.windows), top disk program: $($summary.diskPrograms[0].processName)"
+            if ($summary.windows -lt 3) { throw "expected the smoke-run windows in the summary" }
+            $page = Invoke-WebRequest "$base/" -Headers @{ "X-Srv-Token" = $token }
+            if ($page.Content -notmatch "echarts") { throw "index.html not served" }
+            $status = try { (Invoke-WebRequest "$base/api/summary" -SkipHttpErrorCheck).StatusCode } catch { 0 }
+            if ($status -ne 401) { throw "request without token should get 401, got $status" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
