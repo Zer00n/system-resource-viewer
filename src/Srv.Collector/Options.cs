@@ -14,6 +14,7 @@ internal sealed record Options
     public string? JsonlPath { get; init; }
     public int? DurationSeconds { get; init; }
     public int RundownMinutes { get; init; } = 5;
+    public bool IncludeMonitors { get; init; }
 
     public const string Usage = """
         srv-collector - shows which processes and folders keep the disk busy.
@@ -26,6 +27,7 @@ internal sealed record Options
           --depth <n>             Folder levels kept below the drive or user profile (default 3)
           --no-fileio             Skip logical file I/O; only physical disk I/O (lower overhead)
           --no-sysmon             Do not read the Sysmon event log
+          --include-monitors      Rank Sysmon and this collector like other processes (default: counted apart)
           --sysmon-channel <name> Sysmon log name (default Microsoft-Windows-Sysmon/Operational)
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
           --rundown-minutes <n>   How often to re-learn names of already-open files (default 5)
@@ -62,6 +64,7 @@ internal sealed record Options
                     "--depth" => o with { PathDepth = NextInt(1) },
                     "--no-fileio" => o with { FileIo = false },
                     "--no-sysmon" => o with { Sysmon = false },
+                    "--include-monitors" => o with { IncludeMonitors = true },
                     "--sysmon-channel" => o with { SysmonChannel = Next() },
                     "--jsonl" => o with { JsonlPath = Next() },
                     "--duration" => o with { DurationSeconds = NextInt(1) },

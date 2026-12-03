@@ -28,7 +28,14 @@ public sealed record WindowReport(
     long DiskUnnamedBytes,
     long FileUnnamedBytes,
     IReadOnlyList<ProcessStat> TopDiskProcesses,
-    IReadOnlyList<ProcessStat> TopFileProcesses);
+    IReadOnlyList<ProcessStat> TopFileProcesses)
+{
+    /// <summary>Disk I/O of monitoring tools (Sysmon, this collector). Not part of <see cref="DiskTotals"/>.</summary>
+    public IoTotals MonitorDiskTotals { get; init; } = new(0, 0, 0);
+
+    /// <summary>File I/O of monitoring tools. Not part of <see cref="FileTotals"/>.</summary>
+    public IoTotals MonitorFileTotals { get; init; } = new(0, 0, 0);
+}
 
 /// <summary>Gives a human label to a process, e.g. the services hosted by a svchost.exe.</summary>
 public interface IProcessLabeler
@@ -43,6 +50,13 @@ public interface IProcessLabeler
 /// </summary>
 public sealed class WindowAggregator
 {
+    /// <summary>
+    /// Processes whose I/O is the act of monitoring itself. Sysmon, for example, re-reads
+    /// System32\drivers thousands of times per minute; listing it would hide what the user asked about.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultMonitorProcesses =
+        ["sysmon.exe", "sysmon64.exe", "srv-collector.exe"];
+
     private readonly object _gate = new();
     private readonly PathBucketer _bucketer;
     private readonly int _topProcesses;
@@ -53,13 +67,20 @@ public sealed class WindowAggregator
     private DateTime _windowStartUtc;
     private long _diskUnnamed;
     private long _fileUnnamed;
+    private readonly HashSet<string> _monitors;
+    private Counter _monitorDisk = new();
+    private Counter _monitorFile = new();
 
+    /// <param name="monitorProcesses">Image names counted separately as monitoring overhead.
+    /// Null means <see cref="DefaultMonitorProcesses"/>; pass an empty list to rank them like any process.</param>
     public WindowAggregator(
         PathBucketer bucketer,
         int topProcesses = 5,
         int topDirectories = 3,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        IEnumerable<string>? monitorProcesses = null)
     {
+        _monitors = new HashSet<string>(monitorProcesses ?? DefaultMonitorProcesses, StringComparer.OrdinalIgnoreCase);
         _bucketer = bucketer;
         _topProcesses = topProcesses;
         _topDirectories = topDirectories;
@@ -71,6 +92,19 @@ public sealed class WindowAggregator
     {
         if (sample.ReadBytes <= 0 && sample.WriteBytes <= 0)
         {
+            return;
+        }
+
+        if (_monitors.Contains(sample.ProcessName))
+        {
+            lock (_gate)
+            {
+                var c = sample.Layer == IoLayer.Disk ? _monitorDisk : _monitorFile;
+                c.Read += sample.ReadBytes;
+                c.Write += sample.WriteBytes;
+                c.Ops++;
+            }
+
             return;
         }
 
@@ -115,6 +149,7 @@ public sealed class WindowAggregator
         Dictionary<(IoLayer Layer, int Pid), ProcessAccumulator> snapshot;
         DateTime start;
         long diskUnnamed, fileUnnamed;
+        Counter monitorDisk, monitorFile;
         var end = _clock();
         lock (_gate)
         {
@@ -124,6 +159,10 @@ public sealed class WindowAggregator
             fileUnnamed = _fileUnnamed;
             _diskUnnamed = 0;
             _fileUnnamed = 0;
+            monitorDisk = _monitorDisk;
+            monitorFile = _monitorFile;
+            _monitorDisk = new Counter();
+            _monitorFile = new Counter();
             _current = new Dictionary<(IoLayer, int), ProcessAccumulator>();
             _windowStartUtc = end;
         }
@@ -136,7 +175,11 @@ public sealed class WindowAggregator
             diskUnnamed,
             fileUnnamed,
             Top(snapshot, IoLayer.Disk, labeler),
-            Top(snapshot, IoLayer.File, labeler));
+            Top(snapshot, IoLayer.File, labeler))
+        {
+            MonitorDiskTotals = new IoTotals(monitorDisk.Read, monitorDisk.Write, monitorDisk.Ops),
+            MonitorFileTotals = new IoTotals(monitorFile.Read, monitorFile.Write, monitorFile.Ops),
+        };
     }
 
     private static IoTotals Sum(Dictionary<(IoLayer Layer, int Pid), ProcessAccumulator> data, IoLayer layer)
