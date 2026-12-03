@@ -125,9 +125,19 @@ public sealed class IoResolver(FileTable files)
         };
     }
 
-    public IoSample File(DateTime timestampUtc, ProcessRef process, ulong fileKey, string? eventFileName, long read, long write)
+    /// <summary>
+    /// Resolves a logical file read or write. Returns null for kernel I/O on a file a user process
+    /// already used: that is the lazy writer or read-ahead moving the same bytes the process's own
+    /// event already counted, and the physical side of it is in the disk layer.
+    /// </summary>
+    public IoSample? File(DateTime timestampUtc, ProcessRef process, ulong fileKey, string? eventFileName, long read, long write)
     {
         var path = Name(fileKey, eventFileName);
+        if (process.IsKernel && files.GetAccessor(fileKey) is not null)
+        {
+            return null;
+        }
+
         files.RecordAccess(fileKey, process);
         return new IoSample(timestampUtc, IoLayer.File, process.ProcessId, process.Name, path, read, write)
         {

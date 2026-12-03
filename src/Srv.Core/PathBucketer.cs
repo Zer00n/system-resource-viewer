@@ -20,10 +20,20 @@ public sealed class PathBucketer
     public const string NtfsMetadataBucket = "[NTFS metadata]";
     public const string UserProfileToken = "%USERPROFILE%";
 
-    public PathBucketer(int depth = 3)
+    private readonly IReadOnlyDictionary<string, string> _volumes;
+
+    /// <param name="depth">Directory levels kept below the anchor.</param>
+    /// <param name="volumeDrives">
+    /// Device name to drive letter, e.g. <c>HarddiskVolume3</c> to <c>C:</c>, so kernel device paths
+    /// such as <c>\Device\HarddiskVolume3\Windows</c> read as <c>C:\Windows</c>.
+    /// </param>
+    public PathBucketer(int depth = 3, IReadOnlyDictionary<string, string>? volumeDrives = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(depth, 1);
         Depth = depth;
+        _volumes = volumeDrives is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(volumeDrives, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Maximum number of directory levels kept below the anchor.</summary>
@@ -41,6 +51,14 @@ public sealed class PathBucketer
         if (parts.Length == 0)
         {
             return UnknownBucket;
+        }
+
+        if (parts.Length >= 2
+            && parts[0].Equals("Device", StringComparison.OrdinalIgnoreCase)
+            && _volumes.TryGetValue(parts[1], out var drive))
+        {
+            // \Device\HarddiskVolume3\Windows\x -> C:\Windows\x. A bare volume (raw access, e.g. defrag) ends in a separator.
+            parts = parts.Length == 2 ? [drive, string.Empty] : [drive, .. parts[2..]];
         }
 
         // Index of the first component after the anchor, and the anchor text itself.

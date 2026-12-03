@@ -148,13 +148,17 @@ internal sealed class EtwDiskCollector : IDisposable
         }
 
         long size = f.IoSize;
-        _aggregator.Add(_resolver.File(
+        var sample = _resolver.File(
             f.TimeStamp.ToUniversalTime(),
             _processes.Get(pid, f.ProcessName),
             f.FileKey,
             f.FileName,
             isRead ? size : 0,
-            isRead ? 0 : size));
+            isRead ? 0 : size);
+        if (sample is { } s)
+        {
+            _aggregator.Add(s);
+        }
     }
 
     public void Dispose()
