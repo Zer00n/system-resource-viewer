@@ -228,7 +228,9 @@ jobs:
             if ($preview.user -notmatch "联网的程序") { throw "model preview has no network section" }
 
             # Something for every kind to notice: Sysmon added a service and a driver above.
-            Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SrvCiStartup" -Value "C:\Windows\System32\notepad.exe"
+            $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+            if (-not (Test-Path $run)) { New-Item -Path $run | Out-Null }   # absent on a fresh runner account
+            New-ItemProperty -Path $run -Name "SrvCiStartup" -Value "C:\Windows\System32\notepad.exe" -PropertyType String -Force | Out-Null
             Register-ScheduledTask -TaskName "SrvCiTask" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
               -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(1)) | Out-Null
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
