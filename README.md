@@ -83,6 +83,33 @@ sysmon -c .\config\sysmon-recommended.xml
 | `tests/Srv.Core.Tests` | 核心逻辑的单元测试，Linux 和 Windows 上都能跑 |
 | `config/` | 推荐的 Sysmon 配置 |
 
+## 数据库
+
+采集器默认把每个窗口写入 SQLite，每天一个文件（`srv-YYYY-MM-DD.db`），默认保留 7 天（包括当天），超过的文件会自动删除。存放位置默认是 `D:\SystemResourceViewer\data`；没有 D 盘时，改放在 `%ProgramData%\SystemResourceViewer\data`。可以用 `--data-dir` 指定位置，用 `--retain-days` 指定保留天数，用 `--no-db` 关闭写库。
+
+每个窗口保存前 10 个进程、每个进程前 3 个目录；控制台只显示 `--top` 指定的数量。
+
+| 表 | 内容 |
+| --- | --- |
+| `windows` | 每个窗口一行：时间、用户空闲秒数、是否预热窗口、两层 I/O 总量、拿不到文件名的字节数、监视工具开销 |
+| `process_io` | 每个窗口、每层的进程排名：`process_name`（程序名）、`process_path`（程序完整路径）、服务标签、读写字节、经 System 落盘的字节 |
+| `directory_io` | 每个进程读写最多的目录 |
+| `sysmon_counts` | 每个窗口各类 Sysmon 事件的数量 |
+| `process_starts` | Sysmon 记录的进程启动：程序名、完整路径、命令行、父进程、用户 |
+| `meta` | `schema_version` 等元信息 |
+
+启动后的第一个窗口会标为 `is_warmup = 1`。这个窗口里，内核可能会把采集器启动之前就缓存好的数据写入磁盘，这部分写入无法归到具体进程。
+
+例如，查今天哪些程序在离开电脑超过 5 分钟时写盘最多：
+
+```sql
+SELECT p.process_name, p.process_path, SUM(p.write_bytes) / 1048576.0 AS mb
+FROM process_io p JOIN windows w ON w.id = p.window_id
+WHERE p.layer = 'disk' AND w.user_idle_seconds > 300 AND w.is_warmup = 0
+GROUP BY p.process_name, p.process_path
+ORDER BY mb DESC LIMIT 10;
+```
+
 ## 文件名与归属
 
 ETW 只在文件被打开时报告文件名，所以采集器启动之前就已打开的文件，例如浏览器配置、注册表、日志，默认拿不到名字。采集器的做法是启动时立即运行一次 rundown，之后每 5 分钟再运行一次：开一个很短的辅助 ETW 会话再停掉，让内核把所有已打开文件的名字补报一遍。
@@ -94,4 +121,4 @@ ETW 只在文件被打开时报告文件名，所以采集器启动之前就已�
 ## 已知限制
 
 - 空闲检测只能看到运行采集器的这个会话。以后改成系统服务后，需要另加一个用户态小助手来上报空闲状态。
-- 目前只在控制台输出，并可选写 JSONL，还没有数据库和界面。这两项属于 M1 的后续步骤和 M2。
+- 还没有图形界面，属于 M2。

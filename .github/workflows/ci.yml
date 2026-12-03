@@ -44,7 +44,7 @@ jobs:
           while (-not (Test-Path $ready)) { Start-Sleep -Milliseconds 200 }
 
           $jsonl = Join-Path $tmp "smoke.jsonl"
-          $proc = Start-Process $exe -ArgumentList "--interval","5","--duration","25","--jsonl",$jsonl -NoNewWindow -PassThru
+          $proc = Start-Process $exe -ArgumentList "--interval","5","--duration","25","--jsonl",$jsonl,"--data-dir",(Join-Path $tmp "db") -NoNewWindow -PassThru
           Start-Sleep -Seconds 5
           New-Item $go -ItemType File | Out-Null
           $proc.WaitForExit()
@@ -71,3 +71,30 @@ jobs:
           Write-Host "process entries with a full path: $withPath"
           if ($named -lt 20MB) { throw "writes to the pre-opened file were not named" }
           if ($withPath -eq 0) { throw "no process had a full image path" }
+
+      - name: Check the database
+        shell: pwsh
+        run: |
+          $db = Get-ChildItem (Join-Path $env:RUNNER_TEMP "db") -Filter "srv-*.db" | Select-Object -First 1
+          if (-not $db) { throw "no daily database file was written" }
+          Write-Host "database: $($db.FullName) ($($db.Length) bytes)"
+          $check = @'
+          import sqlite3, sys
+          c = sqlite3.connect(sys.argv[1])
+          q = lambda sql: c.execute(sql).fetchall()
+          windows = q("SELECT is_warmup FROM windows ORDER BY id")
+          print("windows:", len(windows), "warm-up flags:", [w[0] for w in windows])
+          assert len(windows) >= 3, "expected at least 3 windows"
+          assert windows[0][0] == 1 and all(w[0] == 0 for w in windows[1:]), "only the first window is warm-up"
+          with_path = q("SELECT COUNT(*) FROM process_io WHERE process_path IS NOT NULL")[0][0]
+          print("process rows with full path:", with_path)
+          assert with_path > 0, "no process_path stored"
+          temp = q("SELECT SUM(write_bytes) FROM directory_io WHERE layer = 'disk' AND directory LIKE '%_temp%'")[0][0] or 0
+          print("disk bytes written under _temp:", temp)
+          assert temp >= 20 * 1024 * 1024, "pre-opened file writes missing from directory_io"
+          print("schema_version:", q("SELECT value FROM meta WHERE key = 'schema_version'")[0][0])
+          '@
+          $script = Join-Path $env:RUNNER_TEMP "check_db.py"
+          Set-Content $script ($check -replace '(?m)^          ', '')
+          python $script $db.FullName
+          if ($LASTEXITCODE -ne 0) { throw "database check failed" }

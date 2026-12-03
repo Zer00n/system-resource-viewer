@@ -2,6 +2,7 @@
 using System.Text.Json;
 using Srv.Collector;
 using Srv.Core;
+using Srv.Storage;
 
 var (options, error) = Options.Parse(args);
 if (options is null)
@@ -33,8 +34,8 @@ using (var identity = WindowsIdentity.GetCurrent())
 
 var aggregator = new WindowAggregator(
     new PathBucketer(options.PathDepth),
-    options.TopProcesses,
-    options.TopDirectories,
+    Math.Max(options.TopProcesses, Options.StoredProcesses),
+    Math.Max(options.TopDirectories, Options.StoredDirectories),
     monitorProcesses: options.IncludeMonitors ? [] : null);
 var processes = new ProcessInfoCache();
 var files = new FileTable();
@@ -72,6 +73,12 @@ Console.WriteLine(sysmonProblem is null ? $"Sysmon: reading '{options.SysmonChan
 Console.WriteLine("Press Ctrl+C to stop.");
 Console.WriteLine();
 
+using var store = options.DataDir is null ? null : new SqliteWindowStore(options.DataDir, options.RetainDays);
+Console.WriteLine(store is null
+    ? "Database: off (--no-db)"
+    : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
+Console.WriteLine();
+
 StreamWriter? jsonl = null;
 if (options.JsonlPath is not null)
 {
@@ -87,6 +94,7 @@ if (options.JsonlPath is not null)
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
 aggregator.Flush(); // discard events from session start-up
+var isWarmup = true;
 try
 {
     while (await timer.WaitForNextTickAsync(cts.Token))
@@ -98,8 +106,25 @@ try
             SysmonAvailable: sysmon is not null,
             etw.EventsLost);
 
-        Console.Write(ConsoleReportFormatter.Format(report, context));
+        Console.Write(ConsoleReportFormatter.Format(report, context, options.TopProcesses, options.TopDirectories));
+        if (isWarmup)
+        {
+            Console.WriteLine("  (warm-up window: disk writes buffered before start cannot be attributed)");
+        }
+
         Console.WriteLine();
+
+        if (store is not null)
+        {
+            try
+            {
+                store.Write(report, context, isWarmup);
+            }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"Database write failed: {e.Message}");
+            }
+        }
 
         if (jsonl is not null)
         {
@@ -112,10 +137,13 @@ try
                     etwEventsLost = context.EtwEventsLost,
                     fileNamesKnown = files.NameCount,
                     lastRundownNames = etw.LastRundownNames,
+                    isWarmup,
                 },
                 jsonOptions);
             await jsonl.WriteLineAsync(line);
         }
+
+        isWarmup = false;
     }
 }
 catch (OperationCanceledException)
