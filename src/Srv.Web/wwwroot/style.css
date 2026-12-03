@@ -172,3 +172,9 @@ dialog textarea { resize: vertical; font-size: 12.5px; }
 dialog .row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 600px) { dialog .row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+.pill.ok { color: #fff; background: #2e9d5b; border-color: #2e9d5b; }
+.pill.warn { color: #fff; background: #c27c1a; border-color: #c27c1a; }
+.steps { margin: 4px 0 8px; padding-left: 1.4em; font-size: 13px; }
+#sysmon-card a { color: var(--accent); }
+#sysmon-card pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 360px; overflow: auto; }

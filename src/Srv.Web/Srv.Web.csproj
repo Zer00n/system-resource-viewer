@@ -22,6 +22,8 @@
   <ItemGroup>
     <!-- The page is plain files next to the program, no build step. -->
     <Content Include="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Applied by "一键启用" and shown on the page. -->
+    <Content Include="..\..\config\sysmon-recommended.xml" Link="config\sysmon-recommended.xml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

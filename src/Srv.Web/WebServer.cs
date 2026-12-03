@@ -29,7 +29,8 @@ public sealed record WebOptions(
     string Token,
     string? WebRoot = null,
     HttpMessageHandler? LlmHandler = null,
-    ICollectorControl? Collector = null)
+    ICollectorControl? Collector = null,
+    ISysmonControl? Sysmon = null)
 {
     public const int DefaultPort = 5280;
 
@@ -118,6 +119,7 @@ public static class WebServer
 
         MapLlm(api.MapGroup("/llm"), options, reports);
         MapCollector(api.MapGroup("/collector"), options.Collector);
+        MapSysmon(api.MapGroup("/sysmon"), options.Sysmon);
 
         api.MapGet("/info", () => Results.Ok(new { dataDir = Path.GetFullPath(options.DataDir), nowUtc = DateTime.UtcNow }));
         return app;
@@ -164,6 +166,58 @@ public static class WebServer
             return await control.RelaunchElevatedAsync() is { } error
                 ? Results.Json(new { error }, statusCode: StatusCodes.Status409Conflict)
                 : Results.Ok(new { restarting = true });
+        });
+    }
+
+    /// <summary>The recommended Sysmon config shipped next to the program.</summary>
+    public static string RecommendedSysmonConfig => Path.Combine(AppContext.BaseDirectory, "config", "sysmon-recommended.xml");
+
+    private static readonly SemaphoreSlim SysmonGate = new(1, 1);
+
+    private static void MapSysmon(RouteGroupBuilder g, ISysmonControl? control)
+    {
+        g.MapGet("/", async (CancellationToken ct) =>
+            control is null
+                ? Results.Ok(new { available = false })
+                : Results.Ok(new { available = true, plan = SysmonSetup.Plan(await control.ReadAsync(ct)) }));
+
+        g.MapGet("/recommended", () =>
+            File.Exists(RecommendedSysmonConfig)
+                ? Results.File(RecommendedSysmonConfig, "text/plain; charset=utf-8")
+                : Results.NotFound());
+
+        g.MapPost("/apply", async (CancellationToken ct) =>
+        {
+            if (control is null)
+            {
+                return Results.Json(new { error = "这个窗口不能修改 Sysmon。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            // One change at a time: a double click must not run two installs.
+            if (!await SysmonGate.WaitAsync(0, ct))
+            {
+                return Results.Json(new { error = "正在处理上一次请求，请稍候。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            try
+            {
+                var plan = SysmonSetup.Plan(await control.ReadAsync(ct));
+                if (!plan.CanApply)
+                {
+                    return Results.Json(new { error = plan.Summary, plan }, statusCode: StatusCodes.Status409Conflict);
+                }
+
+                if (await control.ApplyRecommendedAsync(plan, ct) is { } error)
+                {
+                    return Results.Json(new { error, plan = SysmonSetup.Plan(await control.ReadAsync(ct)) }, statusCode: StatusCodes.Status502BadGateway);
+                }
+
+                return Results.Ok(new { available = true, plan = SysmonSetup.Plan(await control.ReadAsync(ct)) });
+            }
+            finally
+            {
+                SysmonGate.Release();
+            }
         });
     }
 

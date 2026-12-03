@@ -79,17 +79,29 @@ dotnet build -c Release
 
 ## 启用 Sysmon
 
-Windows 11 已经内置 Sysmon，但默认没有开启。在管理员 PowerShell 里执行（参见 [Microsoft Learn](https://learn.microsoft.com/en-us/windows/security/operating-system-security/sysmon/how-to-enable-sysmon)）：
+Windows 11 已经内置 Sysmon，但默认没有开启。打开网页后，“Sysmon”卡片会检测当前状态：
+
+| 状态 | 页面怎么做 |
+|---|---|
+| 内置 Sysmon 已启用、日志可读 | 显示“已启用”，并列出当前生效的规则（`sysmon -c` 的输出），不改动 |
+| 装的是 Sysinternals 独立版 | 直接读它的日志，不改动它的配置；内置版不能与独立版共存 |
+| 已安装但日志读不到或被禁用 | 提示原因（权限不够或通道被禁用） |
+| 功能已开启但还没安装服务 | 提供“一键启用”：用推荐配置安装 |
+| 功能没开启 | 提供“一键启用”：先开启 Windows 可选功能，再用推荐配置安装，不需要重启 |
+| Windows 没有内置 Sysmon | 提示可以安装独立版 |
+| 不是管理员 | 提示以管理员身份重新打开（检测功能状态和应用配置都需要管理员权限） |
+
+“一键启用”要点两次（一键启用 → 确认启用），执行前会再检测一次，只要已经有 Sysmon 服务就不会做任何改动，所以已有配置永远不会被覆盖。启用的是 [`config/sysmon-recommended.xml`](config/sysmon-recommended.xml)：打开进程、网络、DNS、文件创建/删除事件，关掉映像加载、注册表这类事件量大、跟本项目关系不大的事件。卡片上可以先查看这份配置。
+
+如果启用时正在采集，需要停止后重新点“开始采集”，新采集才会读到 Sysmon 日志。
+
+也可以手动在管理员 PowerShell 里执行（参见 [Microsoft Learn](https://learn.microsoft.com/en-us/windows/security/operating-system-security/sysmon/how-to-enable-sysmon)）：
 
 ```powershell
-Get-Service sysmon*            # 如果有输出，说明装了独立版 Sysmon，内置版不能与它共存，需要先卸载
+Get-Service sysmon*            # 如果有输出，说明已经装了 Sysmon（System32 下的是内置版，否则是独立版）
 Enable-WindowsOptionalFeature -Online -FeatureName Sysmon
-sysmon -i .\config\sysmon-recommended.xml   # 首次安装并加载推荐配置
-# 已经装过的话，只更新配置：
-sysmon -c .\config\sysmon-recommended.xml
+sysmon -accepteula -i .\config\sysmon-recommended.xml
 ```
-
-[`config/sysmon-recommended.xml`](config/sysmon-recommended.xml) 打开了进程、网络、文件创建/删除和 DNS 事件，关掉了映像加载、注册表这类事件量大、跟本项目关系不大的事件。后续版本会改成：程序先检测，如果没有配置，就提示你一键应用；如果已经有配置，就不覆盖。
 
 没有 Sysmon 时，采集器照样能统计磁盘，只是报告里不会有 Sysmon 这一部分。
 
