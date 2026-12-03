@@ -82,6 +82,36 @@ internal static class Schema
             parent_path   TEXT,
             user_name     TEXT
         );
+
+        -- Sysmon event 3, one row per program and remote end per window.
+        CREATE TABLE IF NOT EXISTS network_connections (
+            window_id     INTEGER NOT NULL REFERENCES windows (id),
+            process_name  TEXT    NOT NULL,
+            process_path  TEXT    NOT NULL,
+            protocol      TEXT    NOT NULL,
+            outbound      INTEGER NOT NULL,
+            remote_ip     TEXT    NOT NULL,
+            remote_port   INTEGER NOT NULL,
+            remote_host   TEXT,
+            count         INTEGER NOT NULL,
+            first_utc     TEXT    NOT NULL,
+            last_utc      TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_network_connections_window ON network_connections (window_id);
+
+        -- Sysmon event 22, one row per program and name per window. status 0 = answered.
+        CREATE TABLE IF NOT EXISTS dns_queries (
+            window_id     INTEGER NOT NULL REFERENCES windows (id),
+            process_name  TEXT    NOT NULL,
+            process_path  TEXT    NOT NULL,
+            query_name    TEXT    NOT NULL,
+            status        INTEGER NOT NULL,
+            addresses     TEXT,
+            count         INTEGER NOT NULL,
+            first_utc     TEXT    NOT NULL,
+            last_utc      TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_dns_queries_window ON dns_queries (window_id);
         """;
 
     public static void Apply(SqliteConnection connection)
@@ -90,7 +120,7 @@ internal static class Schema
         cmd.CommandText = Ddl + $"""
 
             INSERT INTO meta (key, value) VALUES ('schema_version', '{SqliteWindowStore.SchemaVersion}')
-                ON CONFLICT (key) DO NOTHING;
+                ON CONFLICT (key) DO UPDATE SET value = excluded.value;
             """;
         cmd.ExecuteNonQuery();
     }

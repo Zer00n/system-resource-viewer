@@ -59,6 +59,14 @@ internal sealed class SysmonWatcher(string channel, SysmonWindow window, Process
             processes.OnSysmonStart(start.ProcessId, start.Image);
             window.AddProcessStart(start);
         }
+        else if (parsed.AsConnection() is { } connection)
+        {
+            window.AddConnection(connection);
+        }
+        else if (parsed.AsDnsQuery() is { } query)
+        {
+            window.AddDnsQuery(query);
+        }
         else
         {
             window.Count(parsed.EventId);

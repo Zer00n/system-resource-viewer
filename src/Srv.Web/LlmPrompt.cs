@@ -8,18 +8,19 @@ namespace Srv.Web;
 
 /// <summary>
 /// Turns the aggregated data for a time range into the text sent to the model. Only summaries go
-/// out: program names and paths, folders, byte counts, start counts. No file names, no command
-/// lines, and the Windows account name is replaced by %USERPROFILE%.
+/// out: program names and paths, folders, byte counts, start counts, the hosts programs connected
+/// to. No file names, no command lines, the Windows account name is replaced by %USERPROFILE%, and
+/// private (LAN) addresses are replaced by a placeholder.
 /// </summary>
 public static partial class LlmPrompt
 {
     public const string DefaultSystemPrompt = """
-        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、新启动的进程，以及网络连接和 DNS 查询的次数。下面会给出某个时段的汇总数据。
+        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、新启动的进程，以及每个程序的网络连接和 DNS 查询（连了哪些域名或地址）。下面会给出某个时段的汇总数据。
 
         请用中文回答，按下面的顺序：
         1. 一句话结论：这段时间硬盘主要在忙什么。
         2. 主要来源：逐个说明占比较大的程序是什么软件、它在那些目录里大概在做什么（同步、缓存、索引、更新、日志等），这种行为是否正常。
-        3. 值得注意的地方：计划任务、系统维护、更新程序、不常见的路径或启动关系。如果有看起来可疑的进程，说明理由和核实办法；没有就直接说没有。
+        3. 值得注意的地方：计划任务、系统维护、更新程序、不常见的路径或启动关系、不常见的联网对象。如果有看起来可疑的进程，说明理由和核实办法；没有就直接说没有。
         4. 建议：如果用户想让硬盘安静一些，可以怎么做（关闭或推迟同步、调整计划任务、排除目录等），每条建议说明影响。
 
         只根据给出的数据判断。数据不足以下结论时，要明确说“不确定”，并说明还需要看什么。不要编造数据里没有的程序或数字。
@@ -31,7 +32,8 @@ public static partial class LlmPrompt
         AwayReport summary,
         IReadOnlyList<AwayReport> awayPeriods,
         IReadOnlyList<SeriesPoint> series,
-        Func<DateTime, DateTime>? toLocal = null)
+        Func<DateTime, DateTime>? toLocal = null,
+        NetworkReport? network = null)
     {
         toLocal ??= t => t.ToLocalTime();
         var sb = new StringBuilder();
@@ -105,7 +107,53 @@ public static partial class LlmPrompt
                 $"Sysmon 事件次数：网络连接 {c.GetValueOrDefault(3)}，DNS 查询 {c.GetValueOrDefault(22)}，文件创建 {c.GetValueOrDefault(11)}，文件删除 {c.GetValueOrDefault(26) + c.GetValueOrDefault(23)}，进程结束 {c.GetValueOrDefault(5)}。");
         }
 
+        Network(sb, network);
         return sb.ToString();
+    }
+
+    private static void Network(StringBuilder sb, NetworkReport? network)
+    {
+        if (network is null || !network.Recorded || network.Programs.Count == 0)
+        {
+            return;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        sb.AppendLine();
+        sb.AppendLine(inv, $"联网的程序（共 {network.ProgramCount} 个，连接 {network.Connections} 次，DNS 查询 {network.Lookups} 次；“查询”指 DNS 查询，没有查询过的目的地只有 IP）：");
+        foreach (var p in network.Programs.Take(12))
+        {
+            sb.AppendLine(inv, $"- {Mask(p.ProcessPath)}：连接 {p.Connections} 次，DNS 查询 {p.Lookups} 次，{p.DestinationCount} 个目的地");
+            foreach (var d in p.Destinations.Take(5))
+            {
+                var ports = d.Ports.Count == 0 ? string.Empty : " 端口 " + string.Join("/", d.Ports);
+                var notes = (d.Inbound ? "，有入站" : string.Empty) + (d.Unresolved ? "，没有解析到地址" : string.Empty);
+                sb.AppendLine(inv, $"    {MaskAddress(d.Name)}{ports}：连接 {d.Connections}，查询 {d.Lookups}{notes}");
+            }
+        }
+
+        if (network.Programs.Count > 12)
+        {
+            sb.AppendLine(inv, $"- 另有 {network.ProgramCount - 12} 个程序未列出");
+        }
+    }
+
+    /// <summary>Replaces a private, loopback or link-local IP address with a placeholder; leaves names and public addresses.</summary>
+    public static string MaskAddress(string nameOrIp)
+    {
+        if (!System.Net.IPAddress.TryParse(nameOrIp, out var ip))
+        {
+            return nameOrIp;
+        }
+
+        if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal)
+        {
+            return "（局域网地址）";
+        }
+
+        var b = ip.GetAddressBytes();
+        var lan = b.Length == 4 && (b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && b[1] is >= 64 and <= 127));
+        return lan ? "（局域网地址）" : nameOrIp;
     }
 
     /// <summary>Replaces X:\Users\&lt;name&gt; with %USERPROFILE% so the account name is not sent.</summary>

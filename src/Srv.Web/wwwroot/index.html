@@ -66,7 +66,7 @@
           <button id="ai-settings-open">大模型设置</button>
         </div>
       </div>
-      <p id="ai-meta" class="hint">把所选时段的汇总数据（程序、路径、目录、读写量、启动次数）发给你配置的大模型，请它解释硬盘在忙什么。不会发送文件名和命令行，用户名会换成 %USERPROFILE%。</p>
+      <p id="ai-meta" class="hint">把所选时段的汇总数据（程序、路径、目录、读写量、启动次数、联网的域名）发给你配置的大模型，请它解释硬盘在忙什么。不会发送文件名和命令行，用户名会换成 %USERPROFILE%，局域网地址会隐去。</p>
       <div id="ai-out" class="ai-out"></div>
     </section>
 
@@ -79,6 +79,18 @@
         <thead><tr><th>首次</th><th>程序</th><th>次数</th><th>由谁启动</th><th>完整路径</th></tr></thead>
         <tbody></tbody>
       </table>
+    </section>
+
+    <section class="card wide" id="net-card">
+      <div class="card-head">
+        <h2>谁在联网</h2>
+        <div class="seg" id="net-view">
+          <button data-view="program" class="on">按程序</button>
+          <button data-view="dest">按目的地</button>
+        </div>
+      </div>
+      <p id="net-meta" class="hint"></p>
+      <table id="net-table"><thead></thead><tbody></tbody></table>
     </section>
 
     <section class="card wide" id="sysmon-card">
@@ -134,6 +146,7 @@
   <script src="app.js"></script>
   <script src="ai.js"></script>
   <script src="collector.js"></script>
+  <script src="network.js"></script>
   <script src="sysmon.js"></script>
 </body>
 </html>

@@ -116,6 +116,8 @@ async function loadSummary(r) {
     $('range-text').textContent = `${rangeText(r.from, r.to)}（${duration(r.to.getTime() - r.from.getTime())}）`;
     drawTop();
     drawStarts();
+    // @ts-ignore set by network.js
+    if (window.srvNetwork) window.srvNetwork(r);
   } catch (e) {
     status(String(e instanceof Error ? e.message : e), true);
   }

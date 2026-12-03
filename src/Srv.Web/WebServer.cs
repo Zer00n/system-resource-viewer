@@ -117,6 +117,11 @@ public static class WebServer
                     .Select(a => new { report = a, summary = AwayReportFormatter.Summary(a) }))
                 : problem);
 
+        api.MapGet("/network", (HttpRequest r) =>
+            Range(r, out var from, out var to, out var problem)
+                ? Results.Ok(reports.Network(from, to, Int(r, "top", 20, 1, 100), Int(r, "dest", 8, 1, 50)))
+                : problem);
+
         MapLlm(api.MapGroup("/llm"), options, reports);
         MapCollector(api.MapGroup("/collector"), options.Collector);
         MapSysmon(api.MapGroup("/sysmon"), options.Sysmon);
@@ -260,7 +265,8 @@ public static class WebServer
             var user = LlmPrompt.Build(
                 reports.Summarize(from, to, 10),
                 reports.Build(from, to, TimeSpan.FromMinutes(5), 3),
-                reports.Series(from, to, bucket));
+                reports.Series(from, to, bucket),
+                network: reports.Network(from, to, 12, 5));
             var system = store.Load().Settings.SystemPrompt is { Length: > 0 } custom ? custom : LlmPrompt.DefaultSystemPrompt;
             return (system, user);
         }

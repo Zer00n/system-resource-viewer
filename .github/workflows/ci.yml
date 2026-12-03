@@ -164,3 +164,59 @@ jobs:
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
+
+      # The runner is a throwaway VM with the built-in Sysmon feature off: exercise the real
+      # one-click enable, then check that network events reach the page.
+      - name: Sysmon one-click enable and network view
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5298" -NoNewWindow -PassThru
+          try {
+            $token = (Get-Content (Join-Path $db "web-token.txt") -Raw).Trim()
+            $h = @{ "X-Srv-Token" = $token }
+            $base = "http://127.0.0.1:5298"
+            $ok = $false
+            for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
+              try { $null = Invoke-RestMethod "$base/api/info" -Headers $h; $ok = $true } catch { Start-Sleep -Milliseconds 500 }
+            }
+            $res = Invoke-WebRequest "$base/api/sysmon/apply" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 900
+            $body = $res.Content | ConvertFrom-Json
+            Write-Host "apply: HTTP $($res.StatusCode) $($body.error) -> $($body.plan.stage)"
+            if ($res.StatusCode -eq 502 -and $body.error -match "重启") {
+              Write-Host "::warning::Sysmon feature needs a restart on this runner; network view not checked"
+              exit 0
+            }
+            if ($res.StatusCode -ne 200 -or $body.plan.stage -ne "Ready") { throw "one-click enable failed: $($res.Content)" }
+            Write-Host "active rules:"; Write-Host $body.plan.facts.configDump
+
+            $again = Invoke-WebRequest "$base/api/sysmon/apply" -Method Post -Headers $h -SkipHttpErrorCheck
+            if ($again.StatusCode -ne 409) { throw "a second apply must be refused, got $($again.StatusCode)" }
+
+            $c = Invoke-RestMethod "$base/api/collector/start" -Method Post -Headers $h
+            Start-Sleep -Seconds 6
+            Resolve-DnsName github.com -Type A | Out-Null
+            $null = Invoke-WebRequest "https://www.example.com/" -UseBasicParsing -TimeoutSec 30
+            $null = Invoke-WebRequest "https://api.github.com/" -UseBasicParsing -TimeoutSec 30
+            Start-Sleep -Seconds 20
+            $c = Invoke-RestMethod "$base/api/collector" -Headers $h
+            Write-Host "collector: $($c.windows) windows, sysmon: $($c.sysmon)"
+            $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
+            if ($c.sysmon -ne "reading") { throw "collector is not reading Sysmon after enabling it: $($c.sysmon)" }
+
+            $from = (Get-Date).ToUniversalTime().AddMinutes(-10).ToString("o")
+            $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
+            $net = Invoke-RestMethod "$base/api/network?from=$from&to=$to&top=50&dest=50" -Headers $h
+            Write-Host "network: $($net.programCount) programs, $($net.connections) connections, $($net.lookups) DNS queries"
+            foreach ($p in $net.programs) {
+              Write-Host "  $($p.processName): $(($p.destinations | ForEach-Object { "$($_.name):$($_.ports -join '/')" }) -join ', ')"
+            }
+            if (-not $net.recorded -or $net.connections -lt 1) { throw "no network connections recorded" }
+            $names = @($net.destinations | ForEach-Object { $_.name })
+            if (-not ($names -match "example\.com|github\.com")) { throw "expected example.com or github.com among destinations: $($names -join ', ')" }
+            $preview = Invoke-RestMethod "$base/api/llm/preview" -Method Post -ContentType "application/json" -Headers $h -Body (@{ from = $from; to = $to } | ConvertTo-Json)
+            if ($preview.user -notmatch "联网的程序") { throw "model preview has no network section" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
