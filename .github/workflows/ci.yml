@@ -153,6 +153,12 @@ jobs:
             if ($c.windows -lt 1) { throw "no window collected after starting from the page" }
             $c = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
             if ($c.running) { throw "collector did not stop" }
+            $s = Invoke-RestMethod "$base/api/sysmon" -Headers $h
+            Write-Host "sysmon: $($s.plan.stage) - $($s.plan.summary)"
+            Write-Host "sysmon facts: $($s.plan.facts | ConvertTo-Json -Compress -Depth 4)"
+            if (-not $s.available -or -not $s.plan.stage) { throw "sysmon detection failed: $($s | ConvertTo-Json -Compress -Depth 4)" }
+            $cfg = Invoke-WebRequest "$base/api/sysmon/recommended" -Headers $h
+            if ($cfg.Content -notmatch "<Sysmon") { throw "recommended sysmon config not served" }
             $status = try { (Invoke-WebRequest "$base/api/summary" -SkipHttpErrorCheck).StatusCode } catch { 0 }
             if ($status -ne 401) { throw "request without token should get 401, got $status" }
           } finally {

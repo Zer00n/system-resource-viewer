@@ -93,7 +93,12 @@ internal static class AppCommand
         };
 
         var host = new CollectorHost(Options.ForApp(dataDir), dataDir, port, quit);
-        var options = new WebOptions(dataDir, port, Srv.Web.WebServer.LoadOrCreateToken(dataDir), Collector: host);
+        var options = new WebOptions(
+            dataDir,
+            port,
+            Srv.Web.WebServer.LoadOrCreateToken(dataDir),
+            Collector: host,
+            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null);
         await using var app = Srv.Web.WebServer.Build(options);
         try
         {
