@@ -118,6 +118,8 @@ async function loadSummary(r) {
     drawStarts();
     // @ts-ignore set by network.js
     if (window.srvNetwork) window.srvNetwork(r);
+    // @ts-ignore set by inventory.js
+    if (window.srvInventory) window.srvInventory(r);
   } catch (e) {
     status(String(e instanceof Error ? e.message : e), true);
   }

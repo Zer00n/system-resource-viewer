@@ -104,6 +104,13 @@ public sealed class SysmonWindow(int maxProcessStarts = 20, int maxFlows = 1000)
 
     public void AddDnsQuery(SysmonDnsQuery q)
     {
+        // Sysmon resolves every connection's address back to a name (x.x.x.x.in-addr.arpa); those
+        // are its own bookkeeping, not something the PC chose to do.
+        if (IsSysmon(q.Image) && (q.QueryName.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
         lock (_gate)
         {
             _counts[22] = _counts.GetValueOrDefault(22) + 1;
@@ -135,6 +142,12 @@ public sealed class SysmonWindow(int maxProcessStarts = 20, int maxFlows = 1000)
                 _lookups[key] = new DnsLookup(q.Image, q.QueryName, q.Status, addresses, 1, q.TimestampUtc, q.TimestampUtc);
             }
         }
+    }
+
+    private static bool IsSysmon(string image)
+    {
+        var name = image[(image.LastIndexOfAny(['\\', '/']) + 1)..];
+        return name.Equals("sysmon.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("sysmon64.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     public SysmonSummary Flush()

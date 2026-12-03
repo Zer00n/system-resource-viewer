@@ -98,7 +98,9 @@ internal static class AppCommand
             port,
             Srv.Web.WebServer.LoadOrCreateToken(dataDir),
             Collector: host,
-            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null);
+            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null,
+            Inventory: OperatingSystem.IsWindows() ? new WindowsInventory() : null,
+            InventoryEvery: TimeSpan.FromMinutes(30));
         await using var app = Srv.Web.WebServer.Build(options);
         try
         {

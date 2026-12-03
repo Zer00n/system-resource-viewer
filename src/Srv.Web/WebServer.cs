@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
+using Srv.Core;
 using Srv.Storage;
 
 namespace Srv.Web;
@@ -30,7 +31,9 @@ public sealed record WebOptions(
     string? WebRoot = null,
     HttpMessageHandler? LlmHandler = null,
     ICollectorControl? Collector = null,
-    ISysmonControl? Sysmon = null)
+    ISysmonControl? Sysmon = null,
+    IInventorySource? Inventory = null,
+    TimeSpan? InventoryEvery = null)
 {
     public const int DefaultPort = 5280;
 
@@ -122,7 +125,14 @@ public static class WebServer
                 ? Results.Ok(reports.Network(from, to, Int(r, "top", 20, 1, 100), Int(r, "dest", 8, 1, 50)))
                 : problem);
 
-        MapLlm(api.MapGroup("/llm"), options, reports);
+        var inventory = new InventoryScanner(new InventoryStore(options.DataDir), options.Inventory);
+        MapInventory(api.MapGroup("/inventory"), inventory);
+        if (options.Inventory is not null && options.InventoryEvery is { } every)
+        {
+            app.Lifetime.ApplicationStarted.Register(() => _ = inventory.RunPeriodicAsync(every, app.Lifetime.ApplicationStopping));
+        }
+
+        MapLlm(api.MapGroup("/llm"), options, reports, inventory.Store);
         MapCollector(api.MapGroup("/collector"), options.Collector);
         MapSysmon(api.MapGroup("/sysmon"), options.Sysmon);
 
@@ -179,6 +189,44 @@ public static class WebServer
 
     private static readonly SemaphoreSlim SysmonGate = new(1, 1);
 
+    private static void MapInventory(RouteGroupBuilder g, InventoryScanner scanner)
+    {
+        g.MapGet("/", (HttpRequest r) =>
+        {
+            if (!Range(r, out var from, out var to, out var problem))
+            {
+                return problem;
+            }
+
+            var changes = scanner.Store.Changes(from, to);
+            var changed = changes.Select(c => InventoryDiff.Id(c.Item)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var dated = scanner.Store.DatedBetween(from, to)
+                .Where(i => !changed.Contains(InventoryDiff.Id(i)))
+                .TakeLast(200)
+                .ToList();
+            return Results.Ok(new { status = scanner.Status, kinds = scanner.Store.Kinds(), changes, dated });
+        });
+
+        g.MapPost("/scan", async (CancellationToken ct) =>
+        {
+            if (!scanner.Status.Available)
+            {
+                return Results.Json(new { error = "这个窗口不能检查系统变化。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            var result = await scanner.ScanAsync(ct);
+            if (result is null)
+            {
+                var status = scanner.Status;
+                return status.LastError is { } error && !status.Scanning
+                    ? Results.Json(new { error, status }, statusCode: StatusCodes.Status500InternalServerError)
+                    : Results.Json(new { error = "正在检查，请稍候。", status }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return Results.Ok(new { status = scanner.Status, changes = result.Changes.Count, baselineKinds = result.BaselineKinds, items = result.Items });
+        });
+    }
+
     private static void MapSysmon(RouteGroupBuilder g, ISysmonControl? control)
     {
         g.MapGet("/", async (CancellationToken ct) =>
@@ -232,7 +280,7 @@ public static class WebServer
     /// <summary>New settings from the page. An empty <see cref="ApiKey"/> keeps the stored key.</summary>
     public sealed record LlmConfigUpdate(LlmSettings Settings, string? ApiKey, bool ClearKey);
 
-    private static void MapLlm(RouteGroupBuilder llm, WebOptions options, AwayReportBuilder reports)
+    private static void MapLlm(RouteGroupBuilder llm, WebOptions options, AwayReportBuilder reports, InventoryStore inventory)
     {
         var store = new LlmSettingsStore(options.DataDir);
         var client = new LlmClient(options.LlmHandler);
@@ -266,7 +314,8 @@ public static class WebServer
                 reports.Summarize(from, to, 10),
                 reports.Build(from, to, TimeSpan.FromMinutes(5), 3),
                 reports.Series(from, to, bucket),
-                network: reports.Network(from, to, 12, 5));
+                network: reports.Network(from, to, 12, 5),
+                systemChanges: inventory.Changes(from, to));
             var system = store.Load().Settings.SystemPrompt is { Length: > 0 } custom ? custom : LlmPrompt.DefaultSystemPrompt;
             return (system, user);
         }
