@@ -36,6 +36,16 @@ public class FormatTests
         Assert.Contains("process start 1", text);
         Assert.Contains("started TiWorker.exe (pid 77)  <- svchost.exe", text);
         Assert.Contains("(no activity)", text); // file layer is empty
+        Assert.DoesNotContain("flushed by System", text);
+    }
+
+    [Fact]
+    public void Report_shows_bytes_flushed_by_system()
+    {
+        var agg = new WindowAggregator(new PathBucketer());
+        agg.Add(new IoSample(DateTime.UtcNow, IoLayer.Disk, 9, "firefox.exe", @"C:\x\y.db", 0, 3L * 1024 * 1024) { ViaKernel = true });
+        var text = ConsoleReportFormatter.Format(agg.Flush(), new ReportContext(null, SysmonSummary.Empty, false, 0));
+        Assert.Contains("(3.0 MB flushed by System)", text);
     }
 
     [Fact]

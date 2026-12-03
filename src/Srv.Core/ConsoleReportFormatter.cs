@@ -29,16 +29,19 @@ public static class ConsoleReportFormatter
 
         sb.AppendLine();
 
-        AppendLayer(sb, "Physical disk (what makes the drive busy)", report.DiskTotals, report.TopDiskProcesses);
-        AppendLayer(sb, "File read/write (includes cache hits)", report.FileTotals, report.TopFileProcesses);
+        AppendLayer(sb, "Physical disk (what makes the drive busy)", report.DiskTotals, report.DiskUnnamedBytes, report.TopDiskProcesses);
+        AppendLayer(sb, "File read/write (includes cache hits)", report.FileTotals, report.FileUnnamedBytes, report.TopFileProcesses);
         AppendSysmon(sb, context);
         return sb.ToString();
     }
 
-    private static void AppendLayer(StringBuilder sb, string title, IoTotals totals, IReadOnlyList<ProcessStat> top)
+    private static void AppendLayer(StringBuilder sb, string title, IoTotals totals, long unnamedBytes, IReadOnlyList<ProcessStat> top)
     {
+        var unnamed = totals.TotalBytes > 0 && unnamedBytes > 0
+            ? $", file unknown for {100.0 * unnamedBytes / totals.TotalBytes:0}%"
+            : string.Empty;
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"  {title}: read {ByteFormat.Human(totals.ReadBytes)}, write {ByteFormat.Human(totals.WriteBytes)}, {totals.Operations} ops");
+            $"  {title}: read {ByteFormat.Human(totals.ReadBytes)}, write {ByteFormat.Human(totals.WriteBytes)}, {totals.Operations} ops{unnamed}");
         if (top.Count == 0)
         {
             sb.AppendLine("    (no activity)");
@@ -50,8 +53,9 @@ public static class ConsoleReportFormatter
         {
             var name = p.ProcessName.Length > 0 ? p.ProcessName : "?";
             var label = string.IsNullOrEmpty(p.Label) ? string.Empty : $" [{p.Label}]";
+            var viaKernel = p.ViaKernelBytes > 0 ? $"  ({ByteFormat.Human(p.ViaKernelBytes)} flushed by System)" : string.Empty;
             sb.AppendLine(CultureInfo.InvariantCulture,
-                $"    {rank,2}. {name} (pid {p.ProcessId}){label}  R {ByteFormat.Human(p.Totals.ReadBytes)}  W {ByteFormat.Human(p.Totals.WriteBytes)}");
+                $"    {rank,2}. {name} (pid {p.ProcessId}){label}  R {ByteFormat.Human(p.Totals.ReadBytes)}  W {ByteFormat.Human(p.Totals.WriteBytes)}{viaKernel}");
             foreach (var d in p.TopDirectories)
             {
                 sb.AppendLine(CultureInfo.InvariantCulture,

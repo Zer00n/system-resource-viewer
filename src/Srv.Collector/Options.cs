@@ -13,6 +13,7 @@ internal sealed record Options
     public string SysmonChannel { get; init; } = SysmonWatcher.DefaultChannel;
     public string? JsonlPath { get; init; }
     public int? DurationSeconds { get; init; }
+    public int RundownMinutes { get; init; } = 5;
 
     public const string Usage = """
         srv-collector - shows which processes and folders keep the disk busy.
@@ -27,6 +28,7 @@ internal sealed record Options
           --no-sysmon             Do not read the Sysmon event log
           --sysmon-channel <name> Sysmon log name (default Microsoft-Windows-Sysmon/Operational)
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
+          --rundown-minutes <n>   How often to re-learn names of already-open files (default 5)
           --duration <sec>        Stop by itself after this many seconds (default: run until Ctrl+C)
           -h, --help              Show this help
         """;
@@ -63,6 +65,7 @@ internal sealed record Options
                     "--sysmon-channel" => o with { SysmonChannel = Next() },
                     "--jsonl" => o with { JsonlPath = Next() },
                     "--duration" => o with { DurationSeconds = NextInt(1) },
+                    "--rundown-minutes" => o with { RundownMinutes = NextInt(1) },
                     "-h" or "--help" or "/?" => throw new HelpRequested(),
                     _ => throw new FormatException($"unknown option '{a}'"),
                 };

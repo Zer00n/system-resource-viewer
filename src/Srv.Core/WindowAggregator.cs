@@ -13,8 +13,10 @@ public sealed record DirectoryStat(string Directory, IoTotals Totals);
 public sealed record ProcessStat(
     int ProcessId,
     string ProcessName,
+    string? ProcessPath,
     string? Label,
     IoTotals Totals,
+    long ViaKernelBytes,
     IReadOnlyList<DirectoryStat> TopDirectories);
 
 /// <summary>The result of one aggregation window.</summary>
@@ -23,6 +25,8 @@ public sealed record WindowReport(
     DateTime EndUtc,
     IoTotals DiskTotals,
     IoTotals FileTotals,
+    long DiskUnnamedBytes,
+    long FileUnnamedBytes,
     IReadOnlyList<ProcessStat> TopDiskProcesses,
     IReadOnlyList<ProcessStat> TopFileProcesses);
 
@@ -47,6 +51,8 @@ public sealed class WindowAggregator
 
     private Dictionary<(IoLayer Layer, int Pid), ProcessAccumulator> _current = new();
     private DateTime _windowStartUtc;
+    private long _diskUnnamed;
+    private long _fileUnnamed;
 
     public WindowAggregator(
         PathBucketer bucketer,
@@ -82,7 +88,24 @@ public sealed class WindowAggregator
                 acc.Name = sample.ProcessName;
             }
 
+            acc.Path ??= sample.ProcessPath;
+            if (bucket == PathBucketer.UnknownBucket)
+            {
+                if (sample.Layer == IoLayer.Disk)
+                {
+                    _diskUnnamed += sample.ReadBytes + sample.WriteBytes;
+                }
+                else
+                {
+                    _fileUnnamed += sample.ReadBytes + sample.WriteBytes;
+                }
+            }
+
             acc.Add(bucket, sample.ReadBytes, sample.WriteBytes);
+            if (sample.ViaKernel)
+            {
+                acc.ViaKernel += sample.ReadBytes + sample.WriteBytes;
+            }
         }
     }
 
@@ -91,11 +114,16 @@ public sealed class WindowAggregator
     {
         Dictionary<(IoLayer Layer, int Pid), ProcessAccumulator> snapshot;
         DateTime start;
+        long diskUnnamed, fileUnnamed;
         var end = _clock();
         lock (_gate)
         {
             snapshot = _current;
             start = _windowStartUtc;
+            diskUnnamed = _diskUnnamed;
+            fileUnnamed = _fileUnnamed;
+            _diskUnnamed = 0;
+            _fileUnnamed = 0;
             _current = new Dictionary<(IoLayer, int), ProcessAccumulator>();
             _windowStartUtc = end;
         }
@@ -105,6 +133,8 @@ public sealed class WindowAggregator
             end,
             Sum(snapshot, IoLayer.Disk),
             Sum(snapshot, IoLayer.File),
+            diskUnnamed,
+            fileUnnamed,
             Top(snapshot, IoLayer.Disk, labeler),
             Top(snapshot, IoLayer.File, labeler));
     }
@@ -140,8 +170,10 @@ public sealed class WindowAggregator
             .Select(kv => new ProcessStat(
                 kv.Key.Pid,
                 kv.Value.Name,
+                kv.Value.Path,
                 labeler?.Label(kv.Key.Pid, kv.Value.Name),
                 new IoTotals(kv.Value.Read, kv.Value.Write, kv.Value.Ops),
+                kv.Value.ViaKernel,
                 kv.Value.Directories
                     .OrderByDescending(d => d.Value.Read + d.Value.Write)
                     .ThenBy(d => d.Key, StringComparer.Ordinal)
@@ -161,6 +193,8 @@ public sealed class WindowAggregator
     private sealed class ProcessAccumulator(string name)
     {
         public string Name = name;
+        public string? Path;
+        public long ViaKernel;
         public long Read;
         public long Write;
         public long Ops;

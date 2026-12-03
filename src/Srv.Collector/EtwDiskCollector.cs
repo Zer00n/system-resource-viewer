@@ -11,47 +11,68 @@ namespace Srv.Collector;
 /// <remarks>
 /// Uses a named kernel session (supported since Windows 8), so it does not fight with other tools
 /// over the single "NT Kernel Logger" session. A session left behind by a crash is replaced on start.
+/// <para>
+/// File names: the session's own file-name events cover files opened after it started; a periodic
+/// <see cref="FileRundown"/> covers files that were already open. Both go into one <see cref="FileTable"/>.
+/// </para>
 /// </remarks>
 internal sealed class EtwDiskCollector : IDisposable
 {
     public const string SessionName = "SystemResourceViewer-Collector";
 
     private readonly WindowAggregator _aggregator;
-    private readonly ProcessNameCache _names;
+    private readonly ProcessInfoCache _processes;
+    private readonly FileTable _files;
+    private readonly IoResolver _resolver;
     private readonly int _selfPid = Environment.ProcessId;
     private TraceEventSession? _session;
     private Thread? _thread;
+    private Timer? _maintenance;
+    private int _maintenanceRunning;
 
-    public EtwDiskCollector(WindowAggregator aggregator, ProcessNameCache names)
+    public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files)
     {
         _aggregator = aggregator;
-        _names = names;
+        _processes = processes;
+        _files = files;
+        _resolver = new IoResolver(files);
     }
 
     /// <summary>Events the kernel dropped because buffers were full. Non-zero means numbers are low.</summary>
     public long EventsLost => _session?.EventsLost ?? 0;
 
-    public void Start(bool includeFileIo)
+    /// <summary>Names reported by the most recent rundown, or -1 before the first one finished.</summary>
+    public int LastRundownNames { get; private set; } = -1;
+
+    /// <summary>Message from the last failed rundown, if any.</summary>
+    public string? LastRundownError { get; private set; }
+
+    /// <param name="rundownInterval">How often to refresh names of already-open files (and rotate the file table).</param>
+    public void Start(bool includeFileIo, TimeSpan rundownInterval)
     {
         _session = new TraceEventSession(SessionName) { StopOnDispose = true };
 
-        // DiskIO: physical reads/writes. DiskFileIO + FileIOInit: let TraceEvent map file objects to names.
-        // Process: keeps the pid -> image name table current.
+        // DiskIO: physical reads/writes. DiskFileIO + FileIOInit: file-name events.
+        // Process: keeps the pid -> image table current.
         var keywords = KernelTraceEventParser.Keywords.DiskIO
             | KernelTraceEventParser.Keywords.DiskFileIO
             | KernelTraceEventParser.Keywords.FileIOInit
             | KernelTraceEventParser.Keywords.Process;
         if (includeFileIo)
         {
-            // Logical reads/writes, including cache hits. Much higher volume than DiskIO.
+            // Logical reads/writes, including cache hits. Much higher volume than DiskIO, and the
+            // source for attributing System's lazy-writer flushes back to the writing process.
             keywords |= KernelTraceEventParser.Keywords.FileIO;
         }
 
         _session.EnableKernelProvider(keywords);
 
         var kernel = _session.Source.Kernel;
-        kernel.ProcessStart += p => _names.Set(p.ProcessID, p.ImageFileName);
-        kernel.ProcessDCStart += p => _names.Set(p.ProcessID, p.ImageFileName);
+        kernel.ProcessStart += p => _processes.OnStart(p.ProcessID, p.ImageFileName);
+        kernel.ProcessStop += p => _processes.OnStop(p.ProcessID);
+        kernel.FileIOName += e => _files.SetName(e.FileKey, e.FileName);
+        kernel.FileIOFileCreate += e => _files.SetName(e.FileKey, e.FileName);
+        kernel.FileIOFileRundown += e => _files.SetName(e.FileKey, e.FileName);
         kernel.DiskIORead += d => OnDisk(d, isRead: true);
         kernel.DiskIOWrite += d => OnDisk(d, isRead: false);
         if (includeFileIo)
@@ -66,6 +87,38 @@ internal sealed class EtwDiskCollector : IDisposable
             Name = "etw-kernel",
         };
         _thread.Start();
+
+        // First rundown before returning, so the first window already has names; then periodically.
+        Maintain(rotate: false);
+        _maintenance = new Timer(_ => Maintain(rotate: true), null, rundownInterval, rundownInterval);
+    }
+
+    private void Maintain(bool rotate)
+    {
+        if (Interlocked.Exchange(ref _maintenanceRunning, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            // Rotate first, so the rundown refills the new generation with every file still open.
+            if (rotate)
+            {
+                _files.Rotate();
+            }
+
+            LastRundownNames = FileRundown.Capture(_files, TimeSpan.FromSeconds(10));
+            LastRundownError = null;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            LastRundownError = e.Message;
+        }
+        finally
+        {
+            Volatile.Write(ref _maintenanceRunning, 0);
+        }
     }
 
     private void OnDisk(DiskIOTraceData d, bool isRead)
@@ -77,11 +130,10 @@ internal sealed class EtwDiskCollector : IDisposable
         }
 
         long size = d.TransferSize;
-        _aggregator.Add(new IoSample(
+        _aggregator.Add(_resolver.Disk(
             d.TimeStamp.ToUniversalTime(),
-            IoLayer.Disk,
-            pid,
-            _names.Get(pid, d.ProcessName),
+            _processes.Get(pid, d.ProcessName),
+            d.FileKey,
             d.FileName,
             isRead ? size : 0,
             isRead ? 0 : size));
@@ -96,11 +148,10 @@ internal sealed class EtwDiskCollector : IDisposable
         }
 
         long size = f.IoSize;
-        _aggregator.Add(new IoSample(
+        _aggregator.Add(_resolver.File(
             f.TimeStamp.ToUniversalTime(),
-            IoLayer.File,
-            pid,
-            _names.Get(pid, f.ProcessName),
+            _processes.Get(pid, f.ProcessName),
+            f.FileKey,
             f.FileName,
             isRead ? size : 0,
             isRead ? 0 : size));
@@ -108,6 +159,7 @@ internal sealed class EtwDiskCollector : IDisposable
 
     public void Dispose()
     {
+        _maintenance?.Dispose();
         _session?.Dispose();
         _thread?.Join(TimeSpan.FromSeconds(3));
     }

@@ -23,19 +23,51 @@ jobs:
         run: dotnet test tests/Srv.Core.Tests -c Release --no-build
 
       # GitHub's Windows runners are elevated, so the kernel ETW session can start.
-      # Generate some disk activity while the collector runs for 20 seconds.
+      # The writer opens its file BEFORE the collector starts, so the file's name can only be
+      # known through the rundown. The check fails if those writes show up as "[unknown file]".
       - name: Smoke run
         shell: pwsh
         run: |
           $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
-          $job = Start-Job { 1..40 | ForEach-Object { [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\smoke_$_.bin", (New-Object byte[] 4MB)); Start-Sleep -Milliseconds 400 } }
-          & $exe --interval 5 --duration 20 --jsonl "$env:RUNNER_TEMP\smoke.jsonl"
-          if ($LASTEXITCODE -ne 0) { throw "collector exited with $LASTEXITCODE" }
+          $tmp = $env:RUNNER_TEMP
+          $ready = Join-Path $tmp "writer.ready"
+          $go = Join-Path $tmp "writer.go"
+          $job = Start-Job -ArgumentList $tmp, $ready, $go {
+            param($tmp, $ready, $go)
+            $fs = [IO.File]::Open((Join-Path $tmp "preopened.bin"), 'Create', 'ReadWrite', 'ReadWrite')
+            New-Item $ready -ItemType File | Out-Null
+            while (-not (Test-Path $go)) { Start-Sleep -Milliseconds 200 }
+            $buf = New-Object byte[] (2MB)
+            1..30 | ForEach-Object { $fs.Write($buf, 0, $buf.Length); $fs.Flush($true); Start-Sleep -Milliseconds 400 }
+            $fs.Dispose()
+          }
+          while (-not (Test-Path $ready)) { Start-Sleep -Milliseconds 200 }
+
+          $jsonl = Join-Path $tmp "smoke.jsonl"
+          $proc = Start-Process $exe -ArgumentList "--interval","5","--duration","25","--jsonl",$jsonl -NoNewWindow -PassThru
+          Start-Sleep -Seconds 5
+          New-Item $go -ItemType File | Out-Null
+          $proc.WaitForExit()
           Receive-Job $job -Wait | Out-Null
-          $lines = Get-Content "$env:RUNNER_TEMP\smoke.jsonl"
-          Write-Host "JSONL windows written: $($lines.Count)"
-          if ($lines.Count -lt 2) { throw "expected at least 2 windows" }
-          $total = 0
-          foreach ($l in $lines) { $w = ($l | ConvertFrom-Json).window; $total += $w.fileTotals.writeBytes + $w.diskTotals.writeBytes }
-          Write-Host "bytes written observed: $total"
-          if ($total -le 0) { throw "collector saw no write activity" }
+          if ($proc.ExitCode -ne 0) { throw "collector exited with $($proc.ExitCode)" }
+
+          $windows = Get-Content $jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+          Write-Host "JSONL windows written: $($windows.Count)"
+          if ($windows.Count -lt 3) { throw "expected at least 3 windows" }
+          Write-Host "rundown names: $($windows[0].lastRundownNames)"
+          if ($windows[0].lastRundownNames -le 0) { throw "rundown reported no file names" }
+
+          $named = 0; $diskTotal = 0; $diskUnnamed = 0; $withPath = 0
+          foreach ($w in $windows) {
+            $diskTotal += $w.window.diskTotals.totalBytes
+            $diskUnnamed += $w.window.diskUnnamedBytes
+            foreach ($p in @($w.window.topDiskProcesses) + @($w.window.topFileProcesses)) {
+              if ($p.processPath) { $withPath++ }
+              foreach ($d in $p.topDirectories) { if ($d.directory -like "*_temp*") { $named += $d.totals.writeBytes } }
+            }
+          }
+          Write-Host ("pre-opened file writes attributed to a named folder: {0:N0} bytes" -f $named)
+          Write-Host ("disk bytes with unknown file: {0:P0}" -f ($diskUnnamed / [Math]::Max(1, $diskTotal)))
+          Write-Host "process entries with a full path: $withPath"
+          if ($named -lt 20MB) { throw "writes to the pre-opened file were not named" }
+          if ($withPath -eq 0) { throw "no process had a full image path" }

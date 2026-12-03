@@ -18,4 +18,14 @@ public readonly record struct IoSample(
     string ProcessName,
     string? FilePath,
     long ReadBytes,
-    long WriteBytes);
+    long WriteBytes)
+{
+    /// <summary>Full path of the process image, e.g. C:\Program Files\Mozilla Firefox\firefox.exe.</summary>
+    public string? ProcessPath { get; init; }
+
+    /// <summary>
+    /// True when the kernel (System, pid 4) did this disk I/O and it was attributed back to the
+    /// process that last used the file, e.g. a lazy-writer flush of data the process wrote earlier.
+    /// </summary>
+    public bool ViaKernel { get; init; }
+}
