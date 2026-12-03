@@ -138,6 +138,10 @@ jobs:
             if ($summary.windows -lt 3) { throw "expected the smoke-run windows in the summary" }
             $page = Invoke-WebRequest "$base/" -Headers @{ "X-Srv-Token" = $token }
             if ($page.Content -notmatch "echarts") { throw "index.html not served" }
+            $preview = Invoke-RestMethod "$base/api/llm/preview" -Method Post -ContentType "application/json" -Headers @{ "X-Srv-Token" = $token } `
+              -Body (@{ from = (Get-Date).ToUniversalTime().AddHours(-1).ToString("o"); to = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json)
+            if ($preview.user -notmatch "pwsh.exe") { throw "model preview does not mention the smoke-run writer" }
+            Write-Host "model preview: $($preview.user.Length) characters"
             $status = try { (Invoke-WebRequest "$base/api/summary" -SkipHttpErrorCheck).StatusCode } catch { 0 }
             if ($status -ne 401) { throw "request without token should get 401, got $status" }
           } finally {

@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,7 +21,8 @@ namespace Srv.Web;
 /// <param name="Port">TCP port on 127.0.0.1.</param>
 /// <param name="Token">Access token. Every request needs it (cookie, header or the first URL).</param>
 /// <param name="WebRoot">Folder with index.html and friends; defaults to wwwroot next to the program.</param>
-public sealed record WebOptions(string DataDir, int Port, string Token, string? WebRoot = null)
+/// <param name="LlmHandler">Replaces the HTTP stack for model calls; for tests.</param>
+public sealed record WebOptions(string DataDir, int Port, string Token, string? WebRoot = null, HttpMessageHandler? LlmHandler = null)
 {
     public const int DefaultPort = 5280;
 
@@ -107,8 +109,110 @@ public static class WebServer
                     .Select(a => new { report = a, summary = AwayReportFormatter.Summary(a) }))
                 : problem);
 
+        MapLlm(api.MapGroup("/llm"), options, reports);
+
         api.MapGet("/info", () => Results.Ok(new { dataDir = Path.GetFullPath(options.DataDir), nowUtc = DateTime.UtcNow }));
         return app;
+    }
+
+    /// <summary>Range for a model request, from the page.</summary>
+    public sealed record RangeBody(DateTime From, DateTime To);
+
+    /// <summary>New settings from the page. An empty <see cref="ApiKey"/> keeps the stored key.</summary>
+    public sealed record LlmConfigUpdate(LlmSettings Settings, string? ApiKey, bool ClearKey);
+
+    private static void MapLlm(RouteGroupBuilder llm, WebOptions options, AwayReportBuilder reports)
+    {
+        var store = new LlmSettingsStore(options.DataDir);
+        var client = new LlmClient(options.LlmHandler);
+
+        object View()
+        {
+            var (settings, key) = store.Load();
+            return new
+            {
+                settings,
+                hasKey = key is not null,
+                keyHint = LlmSettingsStore.Hint(key),
+                keyProtection = LlmSettingsStore.KeyProtection,
+                defaultSystemPrompt = LlmPrompt.DefaultSystemPrompt,
+            };
+        }
+
+        (string System, string User)? Prompt(RangeBody b, out IResult problem)
+        {
+            problem = Results.Empty;
+            var from = b.From.ToUniversalTime();
+            var to = b.To.ToUniversalTime();
+            if (to <= from || to - from > TimeSpan.FromDays(31))
+            {
+                problem = Results.BadRequest(new { error = "时段无效：结束要晚于开始，且不超过 31 天" });
+                return null;
+            }
+
+            var bucket = (int)Math.Max(10, Math.Ceiling((to - from).TotalSeconds / 200 / 10) * 10);
+            var user = LlmPrompt.Build(
+                reports.Summarize(from, to, 10),
+                reports.Build(from, to, TimeSpan.FromMinutes(5), 3),
+                reports.Series(from, to, bucket));
+            var system = store.Load().Settings.SystemPrompt is { Length: > 0 } custom ? custom : LlmPrompt.DefaultSystemPrompt;
+            return (system, user);
+        }
+
+        llm.MapGet("/config", () => Results.Ok(View()));
+
+        llm.MapPut("/config", (LlmConfigUpdate u) =>
+        {
+            if (u.Settings.Validate() is { } error)
+            {
+                return Results.BadRequest(new { error });
+            }
+
+            var settings = u.Settings with
+            {
+                BaseUrl = u.Settings.BaseUrl.Trim(),
+                Model = u.Settings.Model.Trim(),
+                SystemPrompt = string.IsNullOrWhiteSpace(u.Settings.SystemPrompt) ? null : u.Settings.SystemPrompt,
+            };
+            store.Save(settings, string.IsNullOrWhiteSpace(u.ApiKey) ? null : u.ApiKey.Trim(), u.ClearKey);
+            return Results.Ok(View());
+        });
+
+        // What would be sent, so the user can check it before anything leaves the machine.
+        llm.MapPost("/preview", (RangeBody b) =>
+            Prompt(b, out var problem) is { } p ? Results.Ok(new { system = p.System, user = p.User }) : problem);
+
+        llm.MapPost("/explain", async (RangeBody b, CancellationToken ct) =>
+        {
+            if (Prompt(b, out var problem) is not { } p)
+            {
+                return problem;
+            }
+
+            var (settings, key) = store.Load();
+            try
+            {
+                return Results.Ok(await client.CompleteAsync(settings, key, p.System, p.User, ct));
+            }
+            catch (LlmException e)
+            {
+                return Results.Json(new { error = e.Message }, statusCode: StatusCodes.Status502BadGateway);
+            }
+        });
+
+        llm.MapPost("/test", async (CancellationToken ct) =>
+        {
+            var (settings, key) = store.Load();
+            try
+            {
+                var a = await client.CompleteAsync(settings with { MaxTokens = Math.Max(settings.MaxTokens, 64) }, key, "这是一次连通性测试。", "请只回复两个字：收到", ct);
+                return Results.Ok(a);
+            }
+            catch (LlmException e)
+            {
+                return Results.Json(new { error = e.Message }, statusCode: StatusCodes.Status502BadGateway);
+            }
+        });
     }
 
     /// <summary>

@@ -125,3 +125,42 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 
 footer { padding: 0 20px 16px; }
+
+.ai-out { font-size: 13.5px; line-height: 1.7; }
+.ai-out:empty { display: none; }
+.ai-out h4 { margin: 10px 0 4px; font-size: 14px; }
+.ai-out p { margin: 4px 0; }
+.ai-out ul, .ai-out ol { margin: 4px 0; padding-left: 1.4em; }
+.ai-out code { font-size: 12.5px; background: var(--away); padding: 0 3px; border-radius: 3px; }
+.ai-out pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 420px; overflow: auto; }
+.ai-out .error { color: #d14343; }
+
+dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  padding: 18px 20px;
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+dialog h2 { margin-bottom: 4px; }
+dialog label { display: block; margin: 8px 0; color: var(--muted); font-size: 12.5px; }
+dialog label.check { display: flex; align-items: center; gap: 6px; }
+dialog input:not([type=checkbox]), dialog textarea {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+dialog textarea { resize: vertical; font-size: 12.5px; }
+dialog .row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 600px) { dialog .row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
