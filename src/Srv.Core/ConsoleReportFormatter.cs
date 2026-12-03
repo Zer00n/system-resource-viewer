@@ -13,7 +13,9 @@ public sealed record ReportContext(
 /// <summary>Renders one window as plain text for the console.</summary>
 public static class ConsoleReportFormatter
 {
-    public static string Format(WindowReport report, ReportContext context)
+    /// <param name="maxProcesses">Processes shown per layer; the report may hold more (for storage).</param>
+    /// <param name="maxDirectories">Folders shown per process.</param>
+    public static string Format(WindowReport report, ReportContext context, int maxProcesses = int.MaxValue, int maxDirectories = int.MaxValue)
     {
         var sb = new StringBuilder();
         var start = report.StartUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
@@ -29,8 +31,8 @@ public static class ConsoleReportFormatter
 
         sb.AppendLine();
 
-        AppendLayer(sb, "Physical disk (what makes the drive busy)", report.DiskTotals, report.DiskUnnamedBytes, report.TopDiskProcesses);
-        AppendLayer(sb, "File read/write (includes cache hits)", report.FileTotals, report.FileUnnamedBytes, report.TopFileProcesses);
+        AppendLayer(sb, "Physical disk (what makes the drive busy)", report.DiskTotals, report.DiskUnnamedBytes, report.TopDiskProcesses.Take(maxProcesses).ToList(), maxDirectories);
+        AppendLayer(sb, "File read/write (includes cache hits)", report.FileTotals, report.FileUnnamedBytes, report.TopFileProcesses.Take(maxProcesses).ToList(), maxDirectories);
         var monitor = report.MonitorDiskTotals.TotalBytes + report.MonitorFileTotals.TotalBytes;
         if (monitor > 0)
         {
@@ -42,7 +44,7 @@ public static class ConsoleReportFormatter
         return sb.ToString();
     }
 
-    private static void AppendLayer(StringBuilder sb, string title, IoTotals totals, long unnamedBytes, IReadOnlyList<ProcessStat> top)
+    private static void AppendLayer(StringBuilder sb, string title, IoTotals totals, long unnamedBytes, IReadOnlyList<ProcessStat> top, int maxDirectories)
     {
         var unnamed = totals.TotalBytes > 0 && unnamedBytes > 0
             ? $", file unknown for {100.0 * unnamedBytes / totals.TotalBytes:0}%"
@@ -63,7 +65,7 @@ public static class ConsoleReportFormatter
             var viaKernel = p.ViaKernelBytes > 0 ? $"  ({ByteFormat.Human(p.ViaKernelBytes)} flushed by System)" : string.Empty;
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"    {rank,2}. {name} (pid {p.ProcessId}){label}  R {ByteFormat.Human(p.Totals.ReadBytes)}  W {ByteFormat.Human(p.Totals.WriteBytes)}{viaKernel}");
-            foreach (var d in p.TopDirectories)
+            foreach (var d in p.TopDirectories.Take(maxDirectories))
             {
                 sb.AppendLine(CultureInfo.InvariantCulture,
                     $"          {d.Directory}  {ByteFormat.Human(d.Totals.TotalBytes)} ({d.Totals.Operations} ops)");

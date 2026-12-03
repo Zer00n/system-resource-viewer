@@ -15,6 +15,33 @@ internal sealed record Options
     public int? DurationSeconds { get; init; }
     public int RundownMinutes { get; init; } = 5;
     public bool IncludeMonitors { get; init; }
+    public string? DataDir { get; init; } = DefaultDataDir();
+    public int RetainDays { get; init; } = 7;
+
+    /// <summary>Processes and folders kept per window in the database (the console shows fewer).</summary>
+    public const int StoredProcesses = 10;
+    public const int StoredDirectories = 3;
+
+    /// <summary>D:\SystemResourceViewer\data when a D: drive exists, else under ProgramData.</summary>
+    private static string DefaultDataDir()
+    {
+        const string onD = @"D:\SystemResourceViewer\data";
+        try
+        {
+            if (Directory.Exists(@"D:\"))
+            {
+                return onD;
+            }
+        }
+        catch (IOException)
+        {
+        }
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "SystemResourceViewer",
+            "data");
+    }
 
     public const string Usage = """
         srv-collector - shows which processes and folders keep the disk busy.
@@ -29,6 +56,10 @@ internal sealed record Options
           --no-sysmon             Do not read the Sysmon event log
           --include-monitors      Rank Sysmon and this collector like other processes (default: counted apart)
           --sysmon-channel <name> Sysmon log name (default Microsoft-Windows-Sysmon/Operational)
+          --data-dir <path>       Folder for the daily SQLite files (default D:\SystemResourceViewer\data
+                                  when D: exists, else %ProgramData%\SystemResourceViewer\data)
+          --retain-days <n>       Days of databases to keep, counting today (default 7)
+          --no-db                 Do not write the database
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
           --rundown-minutes <n>   How often to re-learn names of already-open files (default 5)
           --duration <sec>        Stop by itself after this many seconds (default: run until Ctrl+C)
@@ -67,6 +98,9 @@ internal sealed record Options
                     "--include-monitors" => o with { IncludeMonitors = true },
                     "--sysmon-channel" => o with { SysmonChannel = Next() },
                     "--jsonl" => o with { JsonlPath = Next() },
+                    "--data-dir" => o with { DataDir = Next() },
+                    "--retain-days" => o with { RetainDays = NextInt(1) },
+                    "--no-db" => o with { DataDir = null },
                     "--duration" => o with { DurationSeconds = NextInt(1) },
                     "--rundown-minutes" => o with { RundownMinutes = NextInt(1) },
                     "-h" or "--help" or "/?" => throw new HelpRequested(),

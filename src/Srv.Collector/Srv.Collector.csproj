@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Srv.Core\Srv.Core.csproj" />
+    <ProjectReference Include="..\Srv.Storage\Srv.Storage.csproj" />
   </ItemGroup>
 
 </Project>
