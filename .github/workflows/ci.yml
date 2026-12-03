@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        run: dotnet build SystemResourceViewer.slnx -c Release
+
+      - name: Unit tests
+        run: dotnet test tests/Srv.Core.Tests -c Release --no-build
+
+      # GitHub's Windows runners are elevated, so the kernel ETW session can start.
+      # Generate some disk activity while the collector runs for 20 seconds.
+      - name: Smoke run
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $job = Start-Job { 1..40 | ForEach-Object { [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\smoke_$_.bin", (New-Object byte[] 4MB)); Start-Sleep -Milliseconds 400 } }
+          & $exe --interval 5 --duration 20 --jsonl "$env:RUNNER_TEMP\smoke.jsonl"
+          if ($LASTEXITCODE -ne 0) { throw "collector exited with $LASTEXITCODE" }
+          Receive-Job $job -Wait | Out-Null
+          $lines = Get-Content "$env:RUNNER_TEMP\smoke.jsonl"
+          Write-Host "JSONL windows written: $($lines.Count)"
+          if ($lines.Count -lt 2) { throw "expected at least 2 windows" }
+          $total = 0
+          foreach ($l in $lines) { $w = ($l | ConvertFrom-Json).window; $total += $w.fileTotals.writeBytes + $w.diskTotals.writeBytes }
+          Write-Host "bytes written observed: $total"
+          if ($total -le 0) { throw "collector saw no write activity" }

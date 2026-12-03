@@ -1,0 +1,73 @@
+<!--
+  Recommended Sysmon configuration for System Resource Viewer.
+
+  Goal: explain what the PC does while idle, with low event volume.
+  Enabled:  process start/exit (1/5), network connect (3), file create (11),
+            DNS query (22), file delete detected (26, no archive copy).
+  Disabled: image load (7), registry (12-14), process access (10) and others,
+            which are high-volume and not needed for "why is the disk busy".
+
+  Apply on the built-in Windows 11 Sysmon (elevated PowerShell):
+    sysmon -c <path>\sysmon-recommended.xml     (already installed)
+    sysmon -i <path>\sysmon-recommended.xml     (first install)
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>False</CheckRevocation>
+  <EventFiltering>
+    <!-- 1: every process start -->
+    <RuleGroup name="ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- 5: every process exit -->
+    <RuleGroup name="ProcessTerminate" groupRelation="or">
+      <ProcessTerminate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- 3: network connections, minus loopback chatter -->
+    <RuleGroup name="NetworkConnect" groupRelation="or">
+      <NetworkConnect onmatch="exclude">
+        <DestinationIp condition="is">127.0.0.1</DestinationIp>
+        <DestinationIp condition="is">::1</DestinationIp>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- 11: file create, minus the noisiest temp and cache locations -->
+    <RuleGroup name="FileCreate" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\INetCache\</TargetFilename>
+        <TargetFilename condition="contains">\Cache\Cache_Data\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\Prefetch\</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- 22: every DNS query -->
+    <RuleGroup name="DnsQuery" groupRelation="or">
+      <DnsQuery onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- 26: file deletes are logged without keeping a copy (event 23 would archive files) -->
+    <RuleGroup name="FileDeleteDetected" groupRelation="or">
+      <FileDeleteDetected onmatch="exclude">
+        <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\INetCache\</TargetFilename>
+      </FileDeleteDetected>
+    </RuleGroup>
+
+    <!-- Explicitly off: an empty include rule matches nothing -->
+    <RuleGroup name="ImageLoad" groupRelation="or">
+      <ImageLoad onmatch="include" />
+    </RuleGroup>
+    <RuleGroup name="RegistryEvent" groupRelation="or">
+      <RegistryEvent onmatch="include" />
+    </RuleGroup>
+    <RuleGroup name="ProcessAccess" groupRelation="or">
+      <ProcessAccess onmatch="include" />
+    </RuleGroup>
+    <RuleGroup name="FileDelete" groupRelation="or">
+      <FileDelete onmatch="include" />
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>
