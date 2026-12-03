@@ -16,6 +16,8 @@
 
 Sysmon 不记录文件读写和磁盘吞吐量，所以磁盘这部分由 ETW 补齐。
 
+Sysmon 和采集器本身也会读写文件，比如 Sysmon 每分钟会反复读取 `System32\drivers` 上万次。这些 I/O 单独记为“Monitoring tools”，不参与排名，免得盖住真正要看的东西。
+
 ## 运行
 
 需要 Windows 11、[.NET 10 SDK](https://dotnet.microsoft.com/download)，并以**管理员身份**运行，因为内核 ETW 会话需要管理员权限。
@@ -35,6 +37,7 @@ dotnet build -c Release
 | `--top <n>` / `--dirs <n>` | 每个窗口显示多少个进程，每个进程显示多少个目录 |
 | `--no-fileio` | 只采集物理磁盘 I/O，开销更低 |
 | `--no-sysmon` | 不读取 Sysmon |
+| `--include-monitors` | 把 Sysmon 和采集器自己也放进排名（默认单独计数，不参与排名） |
 | `--jsonl <路径>` | 每个窗口追加一行 JSON |
 | `--rundown-minutes <n>` | 每隔多少分钟重新获取一次已打开文件的名字，默认 5 |
 | `--duration <秒>` | 运行指定秒数后自动退出 |

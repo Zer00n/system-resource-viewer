@@ -122,3 +122,42 @@ public class WindowAggregatorTests
         public string? Label(int processId, string processName) => processId == pid ? label : null;
     }
 }
+
+public class MonitorNoiseTests
+{
+    private static IoSample S(IoLayer layer, int pid, string name, long read) =>
+        new(DateTime.UtcNow, layer, pid, name, @"C:\Windows\System32\drivers\x.sys", read, 0);
+
+    [Fact]
+    public void Monitoring_tools_are_counted_separately_and_not_ranked()
+    {
+        var agg = new WindowAggregator(new PathBucketer());
+        agg.Add(S(IoLayer.File, 35948, "Sysmon.exe", 5000));
+        agg.Add(S(IoLayer.Disk, 35948, "sysmon64.exe", 300));
+        agg.Add(S(IoLayer.File, 100, "firefox.exe", 10));
+
+        var r = agg.Flush();
+        Assert.Equal(new[] { "firefox.exe" }, r.TopFileProcesses.Select(p => p.ProcessName));
+        Assert.Empty(r.TopDiskProcesses);
+        Assert.Equal(10, r.FileTotals.ReadBytes);
+        Assert.Equal(0, r.DiskTotals.ReadBytes);
+        Assert.Equal(new IoTotals(5000, 0, 1), r.MonitorFileTotals);
+        Assert.Equal(new IoTotals(300, 0, 1), r.MonitorDiskTotals);
+
+        var next = agg.Flush();
+        Assert.Equal(0, next.MonitorFileTotals.TotalBytes);
+
+        var text = ConsoleReportFormatter.Format(r, new ReportContext(null, SysmonSummary.Empty, false, 0));
+        Assert.Contains("Monitoring tools (not ranked): disk 300 B, file 4.9 KB", text);
+    }
+
+    [Fact]
+    public void Empty_monitor_list_ranks_everything()
+    {
+        var agg = new WindowAggregator(new PathBucketer(), monitorProcesses: []);
+        agg.Add(S(IoLayer.File, 35948, "Sysmon.exe", 5000));
+        var r = agg.Flush();
+        Assert.Equal("Sysmon.exe", Assert.Single(r.TopFileProcesses).ProcessName);
+        Assert.Equal(0, r.MonitorFileTotals.TotalBytes);
+    }
+}

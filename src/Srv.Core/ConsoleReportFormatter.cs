@@ -31,6 +31,13 @@ public static class ConsoleReportFormatter
 
         AppendLayer(sb, "Physical disk (what makes the drive busy)", report.DiskTotals, report.DiskUnnamedBytes, report.TopDiskProcesses);
         AppendLayer(sb, "File read/write (includes cache hits)", report.FileTotals, report.FileUnnamedBytes, report.TopFileProcesses);
+        var monitor = report.MonitorDiskTotals.TotalBytes + report.MonitorFileTotals.TotalBytes;
+        if (monitor > 0)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"  Monitoring tools (not ranked): disk {ByteFormat.Human(report.MonitorDiskTotals.TotalBytes)}, file {ByteFormat.Human(report.MonitorFileTotals.TotalBytes)}");
+        }
+
         AppendSysmon(sb, context);
         return sb.ToString();
     }

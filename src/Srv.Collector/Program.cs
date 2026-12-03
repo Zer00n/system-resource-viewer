@@ -31,7 +31,11 @@ using (var identity = WindowsIdentity.GetCurrent())
     }
 }
 
-var aggregator = new WindowAggregator(new PathBucketer(options.PathDepth), options.TopProcesses, options.TopDirectories);
+var aggregator = new WindowAggregator(
+    new PathBucketer(options.PathDepth),
+    options.TopProcesses,
+    options.TopDirectories,
+    monitorProcesses: options.IncludeMonitors ? [] : null);
 var processes = new ProcessInfoCache();
 var files = new FileTable();
 var labeler = new ServiceLabeler(TimeSpan.FromSeconds(30));
