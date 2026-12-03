@@ -44,7 +44,7 @@ jobs:
           while (-not (Test-Path $ready)) { Start-Sleep -Milliseconds 200 }
 
           $jsonl = Join-Path $tmp "smoke.jsonl"
-          $proc = Start-Process $exe -ArgumentList "--interval","5","--duration","25","--jsonl",$jsonl,"--data-dir",(Join-Path $tmp "db") -NoNewWindow -PassThru
+          $proc = Start-Process $exe -ArgumentList "collect","--interval","5","--duration","25","--jsonl",$jsonl,"--data-dir",(Join-Path $tmp "db") -NoNewWindow -PassThru
           Start-Sleep -Seconds 5
           New-Item $go -ItemType File | Out-Null
           $proc.WaitForExit()
@@ -119,7 +119,7 @@ jobs:
         run: |
           $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
-          $proc = Start-Process $exe -ArgumentList "web","--data-dir",$db,"--port","5299" -NoNewWindow -PassThru
+          $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5299" -NoNewWindow -PassThru
           try {
             $token = $null
             for ($i = 0; $i -lt 30 -and -not $token; $i++) {
@@ -142,6 +142,17 @@ jobs:
               -Body (@{ from = (Get-Date).ToUniversalTime().AddHours(-1).ToString("o"); to = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json)
             if ($preview.user -notmatch "pwsh.exe") { throw "model preview does not mention the smoke-run writer" }
             Write-Host "model preview: $($preview.user.Length) characters"
+            $h = @{ "X-Srv-Token" = $token }
+            $c = Invoke-RestMethod "$base/api/collector" -Headers $h
+            if ($c.running -or -not $c.isAdmin) { throw "app should start in browse mode as administrator: $($c | ConvertTo-Json -Compress)" }
+            $c = Invoke-RestMethod "$base/api/collector/start" -Method Post -Headers $h
+            if (-not $c.running) { throw "collector did not start from the page: $($c | ConvertTo-Json -Compress)" }
+            Start-Sleep -Seconds 25
+            $c = Invoke-RestMethod "$base/api/collector" -Headers $h
+            Write-Host "collected from the page: $($c.windows) windows, sysmon: $($c.sysmon), error: $($c.lastError)"
+            if ($c.windows -lt 1) { throw "no window collected after starting from the page" }
+            $c = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
+            if ($c.running) { throw "collector did not stop" }
             $status = try { (Invoke-WebRequest "$base/api/summary" -SkipHttpErrorCheck).StatusCode } catch { 0 }
             if ($status -ne 401) { throw "request without token should get 401, got $status" }
           } finally {

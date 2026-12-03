@@ -353,10 +353,19 @@ $('away-minutes').addEventListener('change', (e) => {
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => loadAll());
 
-// Refresh every 30 s while looking at the whole range; a zoomed view stays put so it does not jump.
+// Refresh while looking at the whole range (every 10 s while collecting, else every 30 s);
+// a zoomed view stays put so it does not jump.
+let tick = 0;
 window.setInterval(() => {
-  if (/** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) loadAll();
-}, 30000);
+  tick++;
+  // @ts-ignore set by collector.js
+  const live = Boolean(window.srvCollecting);
+  if ((live || tick % 3 === 0) && /** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) loadAll();
+}, 10000);
+
+/** Reload now (collector.js calls this when collection starts or stops). */
+// @ts-ignore
+window.srvReload = () => { if (!state.zoom) loadAll(); };
 
 /** The range the page is showing: the chart selection, else the whole loaded range. */
 window.srvSelectedRange = () => state.zoom ?? state.range;

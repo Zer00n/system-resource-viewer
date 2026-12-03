@@ -1,0 +1,228 @@
+using System.Security.Principal;
+using System.Text.Json;
+using Srv.Core;
+using Srv.Storage;
+using Srv.Web;
+
+namespace Srv.Collector;
+
+/// <summary>
+/// One collection run: kernel ETW, Sysmon and the database, from start until cancelled.
+/// Used by <c>srv-collector collect</c> (console) and by the app's "采集" button.
+/// </summary>
+internal sealed class CollectorSession(Options options, bool echoWindows)
+{
+    private readonly object _gate = new();
+    private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator());
+
+    public CollectorStatus Status
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _status;
+            }
+        }
+    }
+
+    public static bool IsAdministrator()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    private void Update(Func<CollectorStatus, CollectorStatus> change)
+    {
+        lock (_gate)
+        {
+            _status = change(_status);
+        }
+    }
+
+    /// <summary>Collects until <paramref name="ct"/> is cancelled. Throws if ETW cannot start.</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var aggregator = new WindowAggregator(
+            new PathBucketer(options.PathDepth, VolumeMap.Read()),
+            Math.Max(options.TopProcesses, Options.StoredProcesses),
+            Math.Max(options.TopDirectories, Options.StoredDirectories),
+            monitorProcesses: options.IncludeMonitors ? [] : null);
+        var processes = new ProcessInfoCache();
+        var files = new FileTable();
+        var labeler = new ServiceLabeler(TimeSpan.FromSeconds(30));
+        var sysmonWindow = new SysmonWindow();
+
+        using var etw = new EtwDiskCollector(aggregator, processes, files);
+        etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
+
+        SysmonWatcher? sysmon = null;
+        var sysmonProblem = options.Sysmon ? SysmonWatcher.Probe(options.SysmonChannel) : "disabled by --no-sysmon";
+        if (sysmonProblem is null)
+        {
+            sysmon = new SysmonWatcher(options.SysmonChannel, sysmonWindow, processes);
+            sysmon.Start();
+        }
+
+        Console.WriteLine($"Collecting: ETW session '{EtwDiskCollector.SessionName}', window {options.IntervalSeconds}s"
+            + (options.FileIo ? ", disk + file I/O" : ", disk I/O only"));
+        Console.WriteLine(etw.LastRundownError is null
+            ? $"File rundown: {etw.LastRundownNames} already-open files named"
+            : $"File rundown failed: {etw.LastRundownError}");
+        Console.WriteLine(sysmonProblem is null ? $"Sysmon: reading '{options.SysmonChannel}'" : $"Sysmon: {sysmonProblem}");
+
+        using var store = options.DataDir is null ? null : new SqliteWindowStore(options.DataDir, options.RetainDays);
+        Console.WriteLine(store is null
+            ? "Database: off (--no-db)"
+            : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
+        Console.WriteLine();
+
+        Update(s => s with
+        {
+            Running = true,
+            StartedUtc = DateTime.UtcNow,
+            Windows = 0,
+            LastWindowEndUtc = null,
+            Sysmon = sysmonProblem is null ? "reading" : sysmonProblem,
+            LastError = null,
+        });
+
+        StreamWriter? jsonl = null;
+        if (options.JsonlPath is not null)
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(options.JsonlPath));
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            jsonl = new StreamWriter(options.JsonlPath, append: true) { AutoFlush = true };
+        }
+
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
+        aggregator.Flush(); // discard events from session start-up
+        var isWarmup = true;
+        var awayThreshold = TimeSpan.FromMinutes(options.AwayMinutes);
+        DateTime? awaySinceUtc = null;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var report = aggregator.Flush(labeler);
+                var context = new ReportContext(
+                    IdleDetector.UserIdle(),
+                    sysmonWindow.Flush(),
+                    SysmonAvailable: sysmon is not null,
+                    etw.EventsLost);
+
+                if (echoWindows)
+                {
+                    Console.Write(ConsoleReportFormatter.Format(report, context, options.TopProcesses, options.TopDirectories));
+                    if (isWarmup)
+                    {
+                        Console.WriteLine("  (warm-up window: disk writes buffered before start cannot be attributed)");
+                    }
+
+                    Console.WriteLine();
+                }
+
+                string? writeError = null;
+                if (store is not null)
+                {
+                    try
+                    {
+                        store.Write(report, context, isWarmup);
+                    }
+                    catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+                    {
+                        writeError = $"Database write failed: {e.Message}";
+                        Console.Error.WriteLine(writeError);
+                    }
+                }
+
+                if (store is not null && options.AwayMinutes > 0 && context.UserIdle is { } idle)
+                {
+                    if (idle >= awayThreshold)
+                    {
+                        awaySinceUtc ??= report.EndUtc - idle;
+                    }
+                    else if (awaySinceUtc is { } since)
+                    {
+                        awaySinceUtc = null;
+                        PrintAwayReport(options.DataDir!, since, report.EndUtc, awayThreshold);
+                    }
+                }
+
+                if (jsonl is not null)
+                {
+                    var line = JsonSerializer.Serialize(
+                        new
+                        {
+                            window = report,
+                            userIdleSeconds = context.UserIdle?.TotalSeconds,
+                            sysmon = context.Sysmon,
+                            etwEventsLost = context.EtwEventsLost,
+                            fileNamesKnown = files.NameCount,
+                            lastRundownNames = etw.LastRundownNames,
+                            isWarmup,
+                        },
+                        jsonOptions);
+                    await jsonl.WriteLineAsync(line);
+                }
+
+                isWarmup = false;
+                Update(s => s with
+                {
+                    Windows = s.Windows + 1,
+                    LastWindowEndUtc = report.EndUtc,
+                    EtwEventsLost = context.EtwEventsLost,
+                    FileNamesKnown = files.NameCount,
+                    LastError = writeError,
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped.
+        }
+        finally
+        {
+            sysmon?.Dispose();
+            jsonl?.Dispose();
+            Update(s => s with { Running = false });
+        }
+
+        // Stopped (usually on coming back) while still away: the next window that would have
+        // noticed the return never comes, so report the open period now.
+        if (awaySinceUtc is { } openSince && options.DataDir is not null)
+        {
+            Console.WriteLine();
+            PrintAwayReport(options.DataDir, openSince, DateTime.UtcNow, awayThreshold);
+        }
+
+        Console.WriteLine("Collection stopped.");
+    }
+
+    /// <summary>The user just came back: summarize the period they were away from the database.</summary>
+    private static void PrintAwayReport(string dataDir, DateTime sinceUtc, DateTime nowUtc, TimeSpan threshold)
+    {
+        try
+        {
+            var reports = new AwayReportBuilder(dataDir).Build(sinceUtc.AddMinutes(-1), nowUtc, threshold);
+            if (reports.Count > 0)
+            {
+                Console.WriteLine(AwayReportFormatter.Text(reports[^1]));
+            }
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Away report failed: {e.Message}");
+        }
+    }
+}

@@ -18,11 +18,20 @@ internal sealed record Options
     public string? DataDir { get; init; } = DefaultDataDir();
     public int RetainDays { get; init; } = 7;
     public int AwayMinutes { get; init; } = 5;
-    public int? WebPort { get; init; } = Srv.Web.WebOptions.DefaultPort;
+    public int? WebPort { get; init; }
 
     /// <summary>Processes and folders kept per window in the database (the console shows fewer).</summary>
     public const int StoredProcesses = 10;
     public const int StoredDirectories = 3;
+
+    /// <summary>True when the arguments are collector flags (old command lines without "collect").</summary>
+    public static bool LooksLikeCollectFlags(string[] args) =>
+        args.Any(a => a is "--interval" or "--top" or "--dirs" or "--depth" or "--no-fileio" or "--no-sysmon"
+            or "--include-monitors" or "--sysmon-channel" or "--jsonl" or "--retain-days" or "--no-db"
+            or "--duration" or "--rundown-minutes" or "--away-minutes" or "--web-port");
+
+    /// <summary>Collection settings used when the page's "采集" button starts collecting.</summary>
+    public static Options ForApp(string dataDir) => new() { DataDir = dataDir, WebPort = null };
 
     /// <summary>D:\SystemResourceViewer\data when a D: drive exists, else under ProgramData.</summary>
     public static string DefaultDataDir()
@@ -46,11 +55,10 @@ internal sealed record Options
     }
 
     public const string Usage = """
-        srv-collector - shows which processes and folders keep the disk busy.
+        srv-collector collect - collect in this console (run from an elevated terminal).
+        Without "collect", srv-collector opens the page instead; see srv-collector --help.
 
-        Usage: srv-collector [options]   (run from an elevated terminal)
-               srv-collector report [options]   (what happened while you were away; see report --help)
-               srv-collector web [options]      (charts in the browser without collecting; see web --help)
+        Usage: srv-collector collect [options]
 
           --interval <sec>        Window length in seconds (default 10)
           --top <n>               Processes shown per window (default 5)
@@ -63,9 +71,8 @@ internal sealed record Options
           --data-dir <path>       Folder for the daily SQLite files (default D:\SystemResourceViewer\data
                                   when D: exists, else %ProgramData%\SystemResourceViewer\data)
           --retain-days <n>       Days of databases to keep, counting today (default 7)
-          --no-db                 Do not write the database (also turns off the web UI)
-          --web-port <n>          Port of the web UI on 127.0.0.1 (default 5280)
-          --no-web                Do not start the web UI
+          --no-db                 Do not write the database
+          --web-port <n>          Also serve the page (read-only) on this port of 127.0.0.1
           --away-minutes <n>      When you come back after this long idle, print what happened meanwhile
                                   (default 5; 0 turns it off; needs the database)
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
@@ -111,7 +118,6 @@ internal sealed record Options
                     "--no-db" => o with { DataDir = null },
                     "--away-minutes" => o with { AwayMinutes = NextInt(0) },
                     "--web-port" => o with { WebPort = NextInt(1) },
-                    "--no-web" => o with { WebPort = null },
                     "--duration" => o with { DurationSeconds = NextInt(1) },
                     "--rundown-minutes" => o with { RundownMinutes = NextInt(1) },
                     "-h" or "--help" or "/?" => throw new HelpRequested(),

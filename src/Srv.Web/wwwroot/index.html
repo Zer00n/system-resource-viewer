@@ -15,8 +15,17 @@
       <button data-hours="24" class="on">24 小时</button>
       <button data-hours="168">7 天</button>
     </nav>
+    <div class="collector">
+      <span id="col-state" class="pill">浏览模式</span>
+      <button id="col-toggle" hidden>开始采集</button>
+    </div>
     <label class="auto"><input type="checkbox" id="auto" checked> 自动刷新</label>
   </header>
+  <div id="col-banner" class="banner" hidden>
+    <span id="col-banner-text"></span>
+    <button id="col-elevate" class="on" hidden>以管理员身份重新打开</button>
+    <button id="col-banner-close">知道了</button>
+  </div>
 
   <main>
     <section class="card wide">
@@ -103,5 +112,6 @@
   <script src="lib/echarts-5.6.0.min.js"></script>
   <script src="app.js"></script>
   <script src="ai.js"></script>
+  <script src="collector.js"></script>
 </body>
 </html>

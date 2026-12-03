@@ -22,7 +22,14 @@ namespace Srv.Web;
 /// <param name="Token">Access token. Every request needs it (cookie, header or the first URL).</param>
 /// <param name="WebRoot">Folder with index.html and friends; defaults to wwwroot next to the program.</param>
 /// <param name="LlmHandler">Replaces the HTTP stack for model calls; for tests.</param>
-public sealed record WebOptions(string DataDir, int Port, string Token, string? WebRoot = null, HttpMessageHandler? LlmHandler = null)
+/// <param name="Collector">Start/stop control for the page; null serves data only.</param>
+public sealed record WebOptions(
+    string DataDir,
+    int Port,
+    string Token,
+    string? WebRoot = null,
+    HttpMessageHandler? LlmHandler = null,
+    ICollectorControl? Collector = null)
 {
     public const int DefaultPort = 5280;
 
@@ -110,9 +117,54 @@ public static class WebServer
                 : problem);
 
         MapLlm(api.MapGroup("/llm"), options, reports);
+        MapCollector(api.MapGroup("/collector"), options.Collector);
 
         api.MapGet("/info", () => Results.Ok(new { dataDir = Path.GetFullPath(options.DataDir), nowUtc = DateTime.UtcNow }));
         return app;
+    }
+
+    private static void MapCollector(RouteGroupBuilder g, ICollectorControl? control)
+    {
+        g.MapGet("/", () => Results.Ok(control?.Status ?? CollectorStatus.ReadOnly));
+
+        g.MapPost("/start", async () =>
+        {
+            if (control is null)
+            {
+                return Results.Json(new { error = "这个窗口只用来查看数据，不能采集。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            if (!control.Status.IsAdmin)
+            {
+                return Results.Json(new { error = "采集需要管理员权限。", needAdmin = true }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            return await control.StartAsync() is { } error
+                ? Results.Json(new { error }, statusCode: StatusCodes.Status409Conflict)
+                : Results.Ok(control.Status);
+        });
+
+        g.MapPost("/stop", async () =>
+        {
+            if (control is not null)
+            {
+                await control.StopAsync();
+            }
+
+            return Results.Ok(control?.Status ?? CollectorStatus.ReadOnly);
+        });
+
+        g.MapPost("/elevate", async () =>
+        {
+            if (control is null)
+            {
+                return Results.Json(new { error = "这个窗口只用来查看数据，不能采集。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return await control.RelaunchElevatedAsync() is { } error
+                ? Results.Json(new { error }, statusCode: StatusCodes.Status409Conflict)
+                : Results.Ok(new { restarting = true });
+        });
     }
 
     /// <summary>Range for a model request, from the page.</summary>
