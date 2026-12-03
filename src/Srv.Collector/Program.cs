@@ -40,7 +40,7 @@ using (var identity = WindowsIdentity.GetCurrent())
 }
 
 var aggregator = new WindowAggregator(
-    new PathBucketer(options.PathDepth),
+    new PathBucketer(options.PathDepth, VolumeMap.Read()),
     Math.Max(options.TopProcesses, Options.StoredProcesses),
     Math.Max(options.TopDirectories, Options.StoredDirectories),
     monitorProcesses: options.IncludeMonitors ? [] : null);
@@ -176,6 +176,14 @@ finally
 {
     sysmon?.Dispose();
     jsonl?.Dispose();
+}
+
+// Stopped (usually Ctrl+C on coming back) while still away: the next window that would have
+// noticed the return never comes, so report the open period now.
+if (awaySinceUtc is { } openSince && options.DataDir is not null)
+{
+    Console.WriteLine();
+    PrintAwayReport(options.DataDir, openSince, DateTime.UtcNow, awayThreshold);
 }
 
 Console.WriteLine("Stopped.");

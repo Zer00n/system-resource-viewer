@@ -32,17 +32,26 @@ public static class AwayReportFormatter
 
         if (r.ProcessStarts.Count > 0)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"期间启动的程序（{r.ProcessStarts.Count} 个）：");
-            foreach (var s in r.ProcessStarts.Take(15))
+            // Same program from the same parent is one line with a count, so a browser spawning
+            // a hundred child processes does not hide the one scheduled task that matters.
+            var groups = r.ProcessStarts
+                .GroupBy(s => (Path: s.ProcessPath.ToUpperInvariant(), Parent: s.ParentPath?.ToUpperInvariant()))
+                .Select(g => (First: g.First(), Count: g.Count()))
+                .OrderBy(g => g.Count > 1)
+                .ThenBy(g => g.First.TimeUtc)
+                .ToList();
+            sb.AppendLine(CultureInfo.InvariantCulture, $"期间启动的程序（{r.ProcessStarts.Count} 次，{groups.Count} 种）：");
+            foreach (var (s, count) in groups.Take(15))
             {
                 var parent = s.ParentPath is null ? string.Empty : $"，由 {FileName(s.ParentPath)} 启动";
+                var times = count > 1 ? $" ×{count}" : string.Empty;
                 sb.AppendLine(CultureInfo.InvariantCulture,
-                    $"  {toLocal(s.TimeUtc):HH:mm:ss}  {s.ProcessName}{parent}  {s.ProcessPath}");
+                    $"  {toLocal(s.TimeUtc):HH:mm:ss}  {s.ProcessName}{times}{parent}  {s.ProcessPath}");
             }
 
-            if (r.ProcessStarts.Count > 15)
+            if (groups.Count > 15)
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  …另有 {r.ProcessStarts.Count - 15} 个");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  …另有 {groups.Count - 15} 种");
             }
         }
 

@@ -38,4 +38,16 @@ public class PathBucketerTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new PathBucketer(0));
     }
+
+    [Theory]
+    [InlineData(@"\Device\HarddiskVolume3\Windows\System32\drivers\x.sys", @"C:\Windows\System32\drivers")]
+    [InlineData(@"\Device\HarddiskVolume3\Users\alice\AppData\Roaming\x.db", @"%USERPROFILE%\AppData\Roaming")]
+    [InlineData(@"\Device\HarddiskVolume4", @"D:\")]
+    [InlineData(@"\Device\HarddiskVolume4\$LogFile", PathBucketer.NtfsMetadataBucket)]
+    [InlineData(@"\Device\HarddiskVolume9\EFI\Boot\x.efi", @"\Device\HarddiskVolume9\EFI\Boot")]
+    public void Device_paths_use_drive_letters_when_known(string path, string expected)
+    {
+        var b = new PathBucketer(3, new Dictionary<string, string> { ["HarddiskVolume3"] = "C:", ["harddiskvolume4"] = "D:" });
+        Assert.Equal(expected, b.Bucket(path));
+    }
 }

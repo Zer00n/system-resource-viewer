@@ -147,3 +147,24 @@ public sealed class AwayReportBuilderTests : IDisposable
         Assert.Empty(new AwayReportBuilder(Path.Combine(_dir, "nope")).Build(T0, T0.AddHours(1), TimeSpan.FromMinutes(5)));
     }
 }
+
+public class AwayReportFormatterTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 3, 16, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void Repeated_starts_are_one_line_and_single_starts_come_first()
+    {
+        const string chrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        var starts = Enumerable.Range(0, 100)
+            .Select(i => new AwayProcessStart(T0.AddSeconds(i), "chrome.exe", chrome, null, chrome))
+            .Append(new AwayProcessStart(T0.AddMinutes(8), "Defrag.exe", @"C:\Windows\System32\Defrag.exe", null, @"C:\Windows\System32\svchost.exe"))
+            .ToList();
+        var r = new AwayReport(T0, T0.AddMinutes(10), 60, 0, new IoTotals(0, 0, 0), 0, new IoTotals(0, 0, 0), [], [], starts, new Dictionary<int, long>());
+
+        var text = AwayReportFormatter.Text(r, t => t);
+        Assert.Contains("期间启动的程序（101 次，2 种）", text);
+        Assert.Contains("chrome.exe ×100，由 chrome.exe 启动", text);
+        Assert.True(text.IndexOf("Defrag.exe", StringComparison.Ordinal) < text.IndexOf("chrome.exe ×100", StringComparison.Ordinal));
+    }
+}

@@ -49,6 +49,21 @@ public class FileTableTests
     }
 
     [Fact]
+    public void Kernel_file_io_on_a_file_a_process_used_is_not_counted_again()
+    {
+        var r = new IoResolver(new FileTable());
+        Assert.NotNull(r.File(T, Firefox, 42, @"C:\Users\a\AppData\Roaming\Mozilla\x.sqlite", 0, 4096));
+
+        // The lazy writer flushing the same bytes shows up as a System write on the file layer.
+        Assert.Null(r.File(T, System4, 42, null, 0, 4096));
+
+        // System I/O on a file no process was seen using stays with System.
+        var s = r.File(T, System4, 43, @"C:\Windows\System32\config\SOFTWARE", 0, 8192);
+        Assert.NotNull(s);
+        Assert.Equal("System", s.Value.ProcessName);
+    }
+
+    [Fact]
     public void Resolver_fills_missing_file_name_from_an_earlier_event()
     {
         var r = new IoResolver(new FileTable());
