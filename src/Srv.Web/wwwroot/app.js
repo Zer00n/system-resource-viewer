@@ -358,4 +358,7 @@ window.setInterval(() => {
   if (/** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) loadAll();
 }, 30000);
 
+/** The range the page is showing: the chart selection, else the whole loaded range. */
+window.srvSelectedRange = () => state.zoom ?? state.range;
+
 loadAll();

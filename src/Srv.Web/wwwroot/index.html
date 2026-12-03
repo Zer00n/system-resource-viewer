@@ -48,6 +48,19 @@
       <ol id="away" class="away"></ol>
     </section>
 
+    <section class="card wide" id="ai-card">
+      <div class="card-head">
+        <h2>AI 解读</h2>
+        <div class="seg">
+          <button id="ai-explain" class="on">解读所选时段</button>
+          <button id="ai-preview">预览发送内容</button>
+          <button id="ai-settings-open">大模型设置</button>
+        </div>
+      </div>
+      <p id="ai-meta" class="hint">把所选时段的汇总数据（程序、路径、目录、读写量、启动次数）发给你配置的大模型，请它解释硬盘在忙什么。不会发送文件名和命令行，用户名会换成 %USERPROFILE%。</p>
+      <div id="ai-out" class="ai-out"></div>
+    </section>
+
     <section class="card wide">
       <div class="card-head">
         <h2>所选时段启动的程序</h2>
@@ -62,7 +75,33 @@
 
   <footer id="status" class="hint"></footer>
 
+  <dialog id="ai-settings">
+    <form id="ai-form" method="dialog">
+      <h2>大模型设置</h2>
+      <p class="hint">任何 OpenAI 兼容的接口都可以，例如 OpenAI、DeepSeek、通义千问、本机的 Ollama / LM Studio。</p>
+      <label>接口地址<input name="baseUrl" type="url" required placeholder="https://api.openai.com/v1"></label>
+      <label>模型名称<input name="model" required placeholder="gpt-4o-mini"></label>
+      <label>API Key<input name="apiKey" type="password" autocomplete="off" placeholder="不修改请留空"></label>
+      <label class="check"><input name="clearKey" type="checkbox"> 删除已保存的 Key</label>
+      <p id="ai-key-note" class="hint"></p>
+      <div class="row">
+        <label>温度<input name="temperature" type="number" min="0" max="2" step="0.1" placeholder="不发送"></label>
+        <label>top_p<input name="topP" type="number" min="0.01" max="1" step="0.05" placeholder="不发送"></label>
+        <label>最大输出 tokens<input name="maxTokens" type="number" min="64" max="32768" step="1" required></label>
+        <label>超时（秒）<input name="timeoutSeconds" type="number" min="10" max="600" step="1" required></label>
+      </div>
+      <label>系统提示词（留空使用内置的）<textarea name="systemPrompt" rows="6"></textarea></label>
+      <p id="ai-form-status" class="hint"></p>
+      <div class="actions">
+        <button type="button" id="ai-test">测试连接</button>
+        <button type="button" id="ai-save" class="on">保存</button>
+        <button type="button" id="ai-close">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="lib/echarts-5.6.0.min.js"></script>
   <script src="app.js"></script>
+  <script src="ai.js"></script>
 </body>
 </html>
