@@ -58,7 +58,15 @@ button {
 
 button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-.auto { margin-left: auto; color: var(--muted); }
+.collector { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.auto { color: var(--muted); }
+.pill { font-size: 12.5px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.pill.live { color: #fff; background: #2e9d5b; border-color: #2e9d5b; }
+.pill.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #fff; animation: blink 1.6s infinite; vertical-align: 1px; }
+@keyframes blink { 50% { opacity: 0.3; } }
+.banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 20px; background: var(--away); border-bottom: 1px solid var(--line); }
+.banner[hidden] { display: none; }
+.banner span { flex: 1 1 280px; }
 
 main {
   display: grid;

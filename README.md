@@ -20,16 +20,33 @@ Sysmon 和采集器本身也会读写文件，比如 Sysmon 每分钟会反复�
 
 ## 运行
 
-需要 Windows 11、[.NET 10 SDK](https://dotnet.microsoft.com/download)。采集需要在**管理员终端**里运行，因为内核 ETW 会话需要管理员权限；`report` 和 `web` 两个子命令只读数据库，普通终端即可。
+需要 Windows 11 和 [.NET 10 SDK](https://dotnet.microsoft.com/download)。这是一个绿色程序，不安装服务，也不写注册表，编译后直接运行即可：
 
 ```powershell
 dotnet build -c Release
 .\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe
-# 把每个窗口的结果另存为 JSON 行，写到非系统盘：
-.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe --jsonl D:\srv\m0.jsonl
 ```
 
-常用参数如下，完整列表见 `--help`：
+程序启动后会在浏览器里打开网页，默认处于**浏览模式**：只查看已经保存的数据，什么也不采集。点右上角的“开始采集”才会开始采集，再点“停止采集”就停下来。关闭程序的控制台窗口或按 Ctrl+C 即退出。
+
+采集需要管理员权限，因为要读取内核的磁盘事件。可以右键“以管理员身份运行”；如果是普通方式打开的，点“开始采集”时网页会提示，点“以管理员身份重新打开”后 Windows 会请求同意，程序以管理员身份重新启动、自动开始采集，网页会自动接上。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--collect` | 打开后立即开始采集（需要管理员权限） |
+| `--no-browser` | 不自动打开浏览器 |
+| `--port <n>` | 网页端口，默认 5280 |
+| `--data-dir <路径>` | 数据目录 |
+
+不想要网页，也可以像以前一样在管理员终端里直接采集，每个窗口的结果会打印在控制台上：
+
+```powershell
+.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe collect
+# 把每个窗口的结果另存为 JSON 行，写到非系统盘：
+.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe collect --jsonl D:\srv\m0.jsonl
+```
+
+`collect` 的常用参数如下，完整列表见 `collect --help`：
 
 | 参数 | 说明 |
 | --- | --- |
@@ -41,7 +58,7 @@ dotnet build -c Release
 | `--jsonl <路径>` | 每个窗口追加一行 JSON |
 | `--rundown-minutes <n>` | 每隔多少分钟重新获取一次已打开文件的名字，默认 5 |
 | `--away-minutes <n>` | 空闲超过 n 分钟算离开，回到电脑时自动打印离开期间报告，默认 5，0 表示关闭 |
-| `--web-port <n>` / `--no-web` | 网页端口（默认 5280）/ 不启动网页 |
+| `--web-port <n>` | 同时在这个端口提供只读网页 |
 | `--duration <秒>` | 运行指定秒数后自动退出 |
 
 输出示例（格式示意，数值为虚构）：
@@ -156,11 +173,7 @@ ORDER BY mb DESC LIMIT 10;
 
 ## Web 界面
 
-采集器运行时会同时在本机提供一个网页，启动时打印的地址形如 `http://127.0.0.1:5280/?token=…`，用浏览器打开即可。只想看历史数据、不采集时，可以单独启动网页（不需要管理员权限）：
-
-```powershell
-.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe web
-```
+直接运行程序就会打开网页（见“运行”一节）。网页地址形如 `http://127.0.0.1:5280/?token=…`，也会打印在控制台里。
 
 页面包括：
 
@@ -169,7 +182,7 @@ ORDER BY mb DESC LIMIT 10;
 - 离开期间列表，点一条就把图表定位到那段时间。
 - 所选时段启动的程序（同一程序由同一父进程多次启动时合并成一行），以及网络连接和 DNS 查询次数。
 
-安全方面：网页只监听 127.0.0.1，局域网里的其他机器访问不到；每个请求都要带访问令牌，令牌保存在数据目录的 `web-token.txt` 里，删除这个文件后下次启动会生成新的令牌。端口用 `--web-port` 修改，`--no-web` 关闭网页。图表库 ECharts 5.6.0（Apache-2.0）随程序一起分发，不依赖外网。
+安全方面：网页只监听 127.0.0.1，局域网里的其他机器访问不到；每个请求都要带访问令牌，令牌保存在数据目录的 `web-token.txt` 里，删除这个文件后下次启动会生成新的令牌。端口用 `--port` 修改。图表库 ECharts 5.6.0（Apache-2.0）随程序一起分发，不依赖外网。
 
 ## AI 解读
 
