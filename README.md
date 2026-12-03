@@ -40,6 +40,7 @@ dotnet build -c Release
 | `--include-monitors` | 把 Sysmon 和采集器自己也放进排名（默认单独计数，不参与排名） |
 | `--jsonl <路径>` | 每个窗口追加一行 JSON |
 | `--rundown-minutes <n>` | 每隔多少分钟重新获取一次已打开文件的名字，默认 5 |
+| `--away-minutes <n>` | 空闲超过 n 分钟算离开，回到电脑时自动打印离开期间报告，默认 5，0 表示关闭 |
 | `--duration <秒>` | 运行指定秒数后自动退出 |
 
 输出示例（格式示意，数值为虚构）：
@@ -109,6 +110,46 @@ WHERE p.layer = 'disk' AND w.user_idle_seconds > 300 AND w.is_warmup = 0
 GROUP BY p.process_name, p.process_path
 ORDER BY mb DESC LIMIT 10;
 ```
+
+## 离开期间报告
+
+采集器记录了每个窗口的用户空闲时间。连续空闲达到 `--away-minutes`（默认 5 分钟）的一段就算一次离开，起点取最后一次键鼠操作的时间，终点取最后一个空闲窗口的结束时间。采集器在运行时，你一回到电脑就会自动打印这段时间的报告。
+
+也可以随时从数据库查看，这个命令不需要管理员权限，采集器运行时也能用：
+
+```powershell
+# 最近 24 小时的所有离开时段
+.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe report
+# 指定某一天、离开阈值 10 分钟、输出 JSON
+.\src\Srv.Collector\bin\Release\net10.0-windows\srv-collector.exe report --date 2026-12-03 --away-minutes 10 --json
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--data-dir <路径>` | 数据库目录，默认与采集器相同 |
+| `--hours <n>` | 往前看多少小时，默认 24 |
+| `--date <yyyy-MM-dd>` | 只看某一天（本地日期），代替 `--hours` |
+| `--away-minutes <n>` | 空闲多久算离开，默认 5 |
+| `--top <n>` | 每层列出几个程序，默认 5 |
+| `--json` | 输出 JSON |
+
+输出示例（数值为虚构）：
+
+```
+=== 离开期间报告：2026-12-03 14:01 – 14:48（47 分钟）===
+离开 47 分钟，硬盘读 120.3 MB、写 1.9 GB。硬盘活动主要来自 Filen.exe，占 91%。
+
+物理磁盘：读 120.3 MB，写 1.9 GB
+  1. Filen.exe  91%  读 2.1 MB 写 1.8 GB，其中 1.8 GB 由系统延迟写入
+     C:\Program Files\Filen\Filen.exe
+     └ %USERPROFILE%\AppData\Roaming\@filen  1.8 GB
+  ...
+期间启动的程序（1 个）：
+  14:16:03  MoUsoCoreWorker.exe，由 svchost.exe 启动  C:\Windows\System32\MoUsoCoreWorker.exe
+网络：38 次连接，12 次 DNS 查询
+```
+
+预热窗口不计入报告，原因见上一节。
 
 ## 文件名与归属
 

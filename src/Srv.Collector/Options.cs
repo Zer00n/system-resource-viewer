@@ -17,13 +17,14 @@ internal sealed record Options
     public bool IncludeMonitors { get; init; }
     public string? DataDir { get; init; } = DefaultDataDir();
     public int RetainDays { get; init; } = 7;
+    public int AwayMinutes { get; init; } = 5;
 
     /// <summary>Processes and folders kept per window in the database (the console shows fewer).</summary>
     public const int StoredProcesses = 10;
     public const int StoredDirectories = 3;
 
     /// <summary>D:\SystemResourceViewer\data when a D: drive exists, else under ProgramData.</summary>
-    private static string DefaultDataDir()
+    public static string DefaultDataDir()
     {
         const string onD = @"D:\SystemResourceViewer\data";
         try
@@ -47,6 +48,7 @@ internal sealed record Options
         srv-collector - shows which processes and folders keep the disk busy.
 
         Usage: srv-collector [options]   (run from an elevated terminal)
+               srv-collector report [options]   (what happened while you were away; see report --help)
 
           --interval <sec>        Window length in seconds (default 10)
           --top <n>               Processes shown per window (default 5)
@@ -60,6 +62,8 @@ internal sealed record Options
                                   when D: exists, else %ProgramData%\SystemResourceViewer\data)
           --retain-days <n>       Days of databases to keep, counting today (default 7)
           --no-db                 Do not write the database
+          --away-minutes <n>      When you come back after this long idle, print what happened meanwhile
+                                  (default 5; 0 turns it off; needs the database)
           --jsonl <path>          Also append one JSON line per window to this file, e.g. D:\srv\m0.jsonl
           --rundown-minutes <n>   How often to re-learn names of already-open files (default 5)
           --duration <sec>        Stop by itself after this many seconds (default: run until Ctrl+C)
@@ -101,6 +105,7 @@ internal sealed record Options
                     "--data-dir" => o with { DataDir = Next() },
                     "--retain-days" => o with { RetainDays = NextInt(1) },
                     "--no-db" => o with { DataDir = null },
+                    "--away-minutes" => o with { AwayMinutes = NextInt(0) },
                     "--duration" => o with { DurationSeconds = NextInt(1) },
                     "--rundown-minutes" => o with { RundownMinutes = NextInt(1) },
                     "-h" or "--help" or "/?" => throw new HelpRequested(),

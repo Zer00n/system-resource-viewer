@@ -98,3 +98,18 @@ jobs:
           Set-Content $script ($check -replace '(?m)^          ', '')
           python $script $db.FullName
           if ($LASTEXITCODE -ne 0) { throw "database check failed" }
+
+      - name: Away report
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          & $exe report --data-dir $db --hours 1 --away-minutes 1
+          if ($LASTEXITCODE -ne 0) { throw "report (text) failed with $LASTEXITCODE" }
+          $json = & $exe report --data-dir $db --hours 1 --away-minutes 1 --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "report (json) failed with $LASTEXITCODE" }
+          $reports = @($json | ConvertFrom-Json)
+          Write-Host "away periods found: $($reports.Count)"
+          & $exe report --data-dir (Join-Path $env:RUNNER_TEMP "nope")
+          if ($LASTEXITCODE -ne 1) { throw "missing data folder should exit with 1, got $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
