@@ -32,7 +32,8 @@ using (var identity = WindowsIdentity.GetCurrent())
 }
 
 var aggregator = new WindowAggregator(new PathBucketer(options.PathDepth), options.TopProcesses, options.TopDirectories);
-var names = new ProcessNameCache();
+var processes = new ProcessInfoCache();
+var files = new FileTable();
 var labeler = new ServiceLabeler(TimeSpan.FromSeconds(30));
 var sysmonWindow = new SysmonWindow();
 
@@ -47,19 +48,22 @@ if (options.DurationSeconds is { } duration)
     cts.CancelAfter(TimeSpan.FromSeconds(duration));
 }
 
-using var etw = new EtwDiskCollector(aggregator, names);
-etw.Start(options.FileIo);
+using var etw = new EtwDiskCollector(aggregator, processes, files);
+etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
 
 SysmonWatcher? sysmon = null;
 var sysmonProblem = options.Sysmon ? SysmonWatcher.Probe(options.SysmonChannel) : "disabled by --no-sysmon";
 if (sysmonProblem is null)
 {
-    sysmon = new SysmonWatcher(options.SysmonChannel, sysmonWindow);
+    sysmon = new SysmonWatcher(options.SysmonChannel, sysmonWindow, processes);
     sysmon.Start();
 }
 
 Console.WriteLine($"srv-collector: ETW session '{EtwDiskCollector.SessionName}' started, window {options.IntervalSeconds}s"
     + (options.FileIo ? ", disk + file I/O" : ", disk I/O only"));
+Console.WriteLine(etw.LastRundownError is null
+    ? $"File rundown: {etw.LastRundownNames} already-open files named"
+    : $"File rundown failed: {etw.LastRundownError}");
 Console.WriteLine(sysmonProblem is null ? $"Sysmon: reading '{options.SysmonChannel}'" : $"Sysmon: {sysmonProblem}");
 Console.WriteLine("Press Ctrl+C to stop.");
 Console.WriteLine();
@@ -102,6 +106,8 @@ try
                     userIdleSeconds = context.UserIdle?.TotalSeconds,
                     sysmon = context.Sysmon,
                     etwEventsLost = context.EtwEventsLost,
+                    fileNamesKnown = files.NameCount,
+                    lastRundownNames = etw.LastRundownNames,
                 },
                 jsonOptions);
             await jsonl.WriteLineAsync(line);

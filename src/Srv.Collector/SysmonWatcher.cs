@@ -4,7 +4,7 @@ using Srv.Core;
 namespace Srv.Collector;
 
 /// <summary>Subscribes to the Sysmon event log and feeds a <see cref="SysmonWindow"/>.</summary>
-internal sealed class SysmonWatcher(string channel, SysmonWindow window) : IDisposable
+internal sealed class SysmonWatcher(string channel, SysmonWindow window, ProcessInfoCache processes) : IDisposable
 {
     public const string DefaultChannel = "Microsoft-Windows-Sysmon/Operational";
 
@@ -56,6 +56,7 @@ internal sealed class SysmonWatcher(string channel, SysmonWindow window) : IDisp
 
         if (parsed.AsProcessStart() is { } start)
         {
+            processes.OnSysmonStart(start.ProcessId, start.Image);
             window.AddProcessStart(start);
         }
         else
