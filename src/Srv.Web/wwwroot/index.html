@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>系统资源查看器</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>系统资源查看器</h1>
+    <nav id="ranges" aria-label="时间范围">
+      <button data-hours="1">1 小时</button>
+      <button data-hours="6">6 小时</button>
+      <button data-hours="24" class="on">24 小时</button>
+      <button data-hours="168">7 天</button>
+    </nav>
+    <label class="auto"><input type="checkbox" id="auto" checked> 自动刷新</label>
+  </header>
+
+  <main>
+    <section class="card wide">
+      <div class="card-head">
+        <h2>硬盘读写</h2>
+        <span class="hint">灰色区域是你离开电脑的时段。在图上拖动或滚轮缩放，下面的排行会跟着所选时段更新。</span>
+      </div>
+      <div id="series" class="chart tall"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 id="top-title">谁在读写硬盘</h2>
+        <div class="seg" id="layer">
+          <button data-layer="disk" class="on">物理磁盘</button>
+          <button data-layer="file">文件读写</button>
+        </div>
+      </div>
+      <p id="range-text" class="hint"></p>
+      <div id="top" class="chart"></div>
+      <div id="top-detail" class="detail"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>离开期间</h2>
+        <label class="hint">空闲超过 <input type="number" id="away-minutes" value="5" min="1" max="240"> 分钟算离开</label>
+      </div>
+      <ol id="away" class="away"></ol>
+    </section>
+
+    <section class="card wide">
+      <div class="card-head">
+        <h2>所选时段启动的程序</h2>
+        <span id="net" class="hint"></span>
+      </div>
+      <table id="starts">
+        <thead><tr><th>首次</th><th>程序</th><th>次数</th><th>由谁启动</th><th>完整路径</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer id="status" class="hint"></footer>
+
+  <script src="lib/echarts-5.6.0.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

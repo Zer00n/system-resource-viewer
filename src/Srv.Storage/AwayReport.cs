@@ -40,6 +40,21 @@ public sealed record AwayReport(
     public TimeSpan Duration => EndUtc - StartUtc;
 }
 
+/// <summary>
+/// I/O summed over one bucket of time, for charts. <see cref="CoveredSeconds"/> is how much of the
+/// bucket had windows, so a rate is bytes / CoveredSeconds even for a bucket the collector only partly saw.
+/// </summary>
+public sealed record SeriesPoint(
+    DateTime StartUtc,
+    int Seconds,
+    long DiskReadBytes,
+    long DiskWriteBytes,
+    long FileReadBytes,
+    long FileWriteBytes,
+    double? MaxIdleSeconds,
+    int Windows,
+    double CoveredSeconds);
+
 /// <summary>Reads the daily databases and builds <see cref="AwayReport"/>s.</summary>
 public sealed class AwayReportBuilder(string dataDir)
 {
@@ -62,6 +77,37 @@ public sealed class AwayReportBuilder(string dataDir)
             TimeSpan.FromSeconds(Math.Max(typical * 3, 30)));
 
         return periods.Select(p => BuildOne(p, windows, topPrograms)).ToList();
+    }
+
+    /// <summary>
+    /// Sums everything in one time range (any range, not only an away period): the same numbers an
+    /// away report shows. Used by the web UI for the range the user selected.
+    /// </summary>
+    public AwayReport Summarize(DateTime fromUtc, DateTime toUtc, int topPrograms = 10) =>
+        BuildOne(new AwayPeriod(fromUtc, toUtc), ReadWindows(fromUtc, toUtc), topPrograms);
+
+    /// <summary>
+    /// Disk and file I/O over time, summed into buckets of <paramref name="bucketSeconds"/>.
+    /// Buckets with no stored window are left out, so gaps (collector not running) stay visible.
+    /// </summary>
+    public IReadOnlyList<SeriesPoint> Series(DateTime fromUtc, DateTime toUtc, int bucketSeconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(bucketSeconds, 1);
+        var bucketTicks = TimeSpan.FromSeconds(bucketSeconds).Ticks;
+        return ReadWindows(fromUtc, toUtc)
+            .GroupBy(w => w.StartUtc.Ticks / bucketTicks)
+            .OrderBy(g => g.Key)
+            .Select(g => new SeriesPoint(
+                new DateTime(g.Key * bucketTicks, DateTimeKind.Utc),
+                bucketSeconds,
+                g.Sum(w => w.DiskRead),
+                g.Sum(w => w.DiskWrite),
+                g.Sum(w => w.FileRead),
+                g.Sum(w => w.FileWrite),
+                g.Max(w => w.IdleSeconds),
+                g.Count(),
+                g.Sum(w => (w.EndUtc - w.StartUtc).TotalSeconds)))
+            .ToList();
     }
 
     private AwayReport BuildOne(AwayPeriod period, IReadOnlyList<StoredWindow> all, int topPrograms)
