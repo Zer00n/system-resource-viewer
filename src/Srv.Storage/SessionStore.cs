@@ -79,6 +79,28 @@ public sealed class SessionStore(string dataDir)
         }
     }
 
+    /// <summary>A stored bookmark or setting (for example the last record read from a log); null when none.</summary>
+    public string? GetMeta(string key)
+    {
+        lock (_gate)
+        {
+            using var c = Open(write: true);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT value FROM meta WHERE key = $k;";
+            cmd.Parameters.AddWithValue("$k", key);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    public void SetMeta(string key, string value)
+    {
+        lock (_gate)
+        {
+            using var c = Open(write: true);
+            Exec(c, "INSERT INTO meta (key, value) VALUES ($k, $v) ON CONFLICT (key) DO UPDATE SET value = excluded.value;", ("$k", key), ("$v", value));
+        }
+    }
+
     /// <summary>Stores events (duplicates ignored), remembers the last record and drops events past retention.</summary>
     public int AddEvents(IReadOnlyCollection<PowerEvent> events, DateTime nowUtc)
     {

@@ -162,6 +162,60 @@ public static class WebServer
         api.MapGet("/sessions", (HttpRequest r) =>
             Range(r, out var from, out var to, out var problem) ? Results.Ok(sessions.Read(from, to)) : problem);
 
+        // The new day files: process starts and stops with their keys (more kinds follow in M2).
+        var events = new Srv.Storage.Events.EventReader(options.DataDir);
+        api.MapGet("/events/processes", (HttpRequest r) =>
+        {
+            if (!Range(r, out var from, out var to, out var problem))
+            {
+                return problem;
+            }
+
+            var image = r.Query["image"].ToString();
+            var rows = events.ProcessEvents(from, to, Int(r, "limit", 2000, 1, 10_000));
+            return Results.Ok(image.Length == 0 ? rows : rows.Where(e => e.Image?.Contains(image, StringComparison.OrdinalIgnoreCase) == true).ToList());
+        });
+
+        api.MapGet("/events/network", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.NetFlows(from, to, Int(r, "limit", 5000, 1, 10_000)), r, f => f.Image, f => f.RemoteAddress))
+            : problem);
+        api.MapGet("/events/dns", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.Dns(from, to, Int(r, "limit", 5000, 1, 10_000)), r, d => d.Image, d => d.Name))
+            : problem);
+        api.MapGet("/events/beacons", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.Beacons(from, to, Int(r, "limit", 5000, 1, 10_000)), r, b => b.Image, b => b.RemoteAddress))
+            : problem);
+
+        api.MapGet("/events/watch", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.WatchEvents(from, to, Int(r, "limit", 5000, 1, 10_000)), r, w => w.Image, w => w.Target + " " + w.Detail)
+                .Where(w => r.Query["area"].ToString() is not { Length: > 0 } area || w.Area.Equals(area, StringComparison.OrdinalIgnoreCase)).ToList())
+            : problem);
+        api.MapGet("/events/minutes", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.MinuteMetrics(from, to, Int(r, "limit", 20_000, 1, 100_000)), r, m => m.Image, m => m.Image))
+            : problem);
+        api.MapGet("/events/snapshots", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(events.Snapshots(from, to))
+            : problem);
+        api.MapGet("/events/snapshot", (HttpRequest r) =>
+            DateTime.TryParse(r.Query["taken"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var taken)
+                ? Results.Ok(Srv.Core.Metrics.MetricFrames.Top(events.SnapshotFrames(taken), Int(r, "top", 10, 1, 1000)))
+                : Results.BadRequest(new { error = "taken 需要快照时间（UTC，ISO 8601）" }));
+
+        // The collector's 30-minute ring buffer (2 s, every process), and freezing it into today's event file.
+        var metricsApi = api.MapGroup("/metrics");
+        metricsApi.MapGet("/recent", async (HttpRequest r) =>
+            Results.Ok(options.Collector is { } c ? await c.RecentAsync(Int(r, "minutes", 5, 1, 30), Int(r, "top", 10, 1, 50)) : []));
+        metricsApi.MapPost("/freeze", async (HttpRequest r) =>
+        {
+            if (options.Collector is not { } c)
+            {
+                return Results.Json(new { error = "这个窗口只用来查看数据，没有采集。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            var result = await c.FreezeAsync(r.Query["reason"].FirstOrDefault() ?? "页面冻结");
+            return result.Error is null ? Results.Ok(result) : Results.Json(result, statusCode: StatusCodes.Status409Conflict);
+        });
+
         var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
@@ -668,6 +722,15 @@ public static class WebServer
             ctx.Response.ContentType = "text/plain; charset=utf-8";
             await ctx.Response.WriteAsync("需要访问令牌：请使用采集器启动时打印的地址打开，令牌也保存在数据目录的 web-token.txt 里。");
         };
+    }
+
+    /// <summary>Keeps rows whose program contains <c>?image=</c> and whose remote end / name contains <c>?q=</c> (case-insensitive).</summary>
+    private static List<T> Filter<T>(IEnumerable<T> rows, HttpRequest r, Func<T, string?> image, Func<T, string?> target)
+    {
+        var i = r.Query["image"].ToString();
+        var q = r.Query["q"].ToString();
+        return rows.Where(x => (i.Length == 0 || image(x)?.Contains(i, StringComparison.OrdinalIgnoreCase) == true)
+            && (q.Length == 0 || target(x)?.Contains(q, StringComparison.OrdinalIgnoreCase) == true)).ToList();
     }
 
     /// <summary>Reads from/to (ISO 8601) or hours (back from now). Default: the last 24 hours.</summary>

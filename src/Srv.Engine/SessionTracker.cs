@@ -55,7 +55,7 @@ internal sealed class SessionTracker(SessionStore store, string sysmonChannel)
     /// Records the processes running at <paramref name="startedUtc"/> (when collection began) that started
     /// before it, plus Sysmon's process starts since the current session began. Returns how many were new.
     /// </summary>
-    public (int Added, string? Error) Backfill(DateTime startedUtc)
+    public (int Added, string? Error, IReadOnlyList<BackfilledStart> Starts) Backfill(DateTime startedUtc)
     {
         var starts = new List<BackfilledStart>();
         string? error = null;
@@ -83,11 +83,11 @@ internal sealed class SessionTracker(SessionStore store, string sysmonChannel)
 
         try
         {
-            return (store.AddBackfill(starts, DateTime.UtcNow), error);
+            return (store.AddBackfill(starts, DateTime.UtcNow), error, starts);
         }
         catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
         {
-            return (0, error ?? "保存补录的进程失败：" + e.Message);
+            return (0, error ?? "保存补录的进程失败：" + e.Message, starts);
         }
     }
 

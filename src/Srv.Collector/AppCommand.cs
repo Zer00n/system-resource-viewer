@@ -266,6 +266,10 @@ internal static class AppCommand
             return Task.CompletedTask;
         }
 
+        public Task<IReadOnlyList<Srv.Core.Metrics.MetricFrame>> RecentAsync(int minutes, int top) => Task.FromResult(_session.Recent(minutes, top));
+
+        public Task<FreezeResult> FreezeAsync(string? reason) => _session.FreezeAsync(reason);
+
         public Task<string?> RelaunchElevatedAsync()
         {
             var exe = Environment.ProcessPath;

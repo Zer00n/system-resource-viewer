@@ -38,7 +38,19 @@ public static class ServiceMethods
 
     /// <summary>{ level: 1|2 } — shrink the file-name table.</summary>
     public const string Trim = "trim";
+
+    /// <summary>{ minutes, top } → recent ring-buffer frames, cut to fit one message.</summary>
+    public const string Recent = "recent";
+
+    /// <summary>{ reason } → <see cref="FreezeResult"/>.</summary>
+    public const string Freeze = "freeze";
 }
+
+/// <summary>Body of <see cref="ServiceMethods.Recent"/>.</summary>
+public sealed record RecentRequest(int Minutes, int Top);
+
+/// <summary>Body of <see cref="ServiceMethods.Freeze"/>.</summary>
+public sealed record FreezeRequest(string? Reason);
 
 /// <summary>Body of <see cref="ServiceMethods.Idle"/>.</summary>
 public sealed record IdleReport(double? Seconds);

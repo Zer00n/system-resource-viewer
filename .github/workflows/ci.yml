@@ -162,8 +162,28 @@ jobs:
             $c = Invoke-RestMethod "$base/api/collector" -Headers $h
             Write-Host "collected from the page: $($c.windows) windows, sysmon: $($c.sysmon), error: $($c.lastError)"
             if ($c.windows -lt 1) { throw "no window collected after starting from the page" }
+            # Ring buffer and freeze (M2-4): 2-second frames of every process, written whole on request.
+            $recent = @(Invoke-RestMethod "$base/api/metrics/recent?minutes=5&top=5" -Headers $h | ForEach-Object { $_ })
+            $withIo = @($recent | Where-Object { $_.processes | Where-Object { $_.readBytes -gt 0 -or $_.writeBytes -gt 0 } })
+            Write-Host "ring buffer: $($recent.Count) frames, $($withIo.Count) with disk I/O, last cpu $($recent[-1].cpuPercent)%"
+            if ($recent.Count -lt 8) { throw "expected about 12 two-second frames, got $($recent.Count)" }
+            if ($withIo.Count -lt 1) { throw "no frame carried per-process disk I/O" }
+            $frozen = Invoke-RestMethod "$base/api/metrics/freeze?reason=ci" -Method Post -Headers $h
+            Write-Host "frozen: $($frozen | ConvertTo-Json -Compress)"
+            if ($frozen.frames -lt $recent.Count) { throw "freeze wrote fewer frames than the buffer holds" }
             $c = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
             if ($c.running) { throw "collector did not stop" }
+            $snaps = @(Invoke-RestMethod "$base/api/events/snapshots?hours=1" -Headers $h | ForEach-Object { $_ })
+            if (-not ($snaps | Where-Object { $_.reason -eq "ci" -and $_.frames -eq $frozen.frames })) { throw "snapshot not listed: $($snaps | ConvertTo-Json -Compress)" }
+            $t = $snaps[-1].takenUtc
+            $taken = [Uri]::EscapeDataString($(if ($t -is [datetime]) { $t.ToUniversalTime().ToString("o") } else { "$t" }))
+            $back = @(Invoke-RestMethod "$base/api/events/snapshot?taken=$taken&top=1000" -Headers $h | ForEach-Object { $_ })
+            $perFrame = ($back | ForEach-Object { $_.processes.Count } | Measure-Object -Minimum).Minimum
+            Write-Host "snapshot read back: $($back.Count) frames, at least $perFrame processes each"
+            if ($back.Count -ne $frozen.frames -or $perFrame -lt 50) { throw "snapshot did not keep every process of every frame" }
+            $minutes = @(Invoke-RestMethod "$base/api/events/minutes?hours=1" -Headers $h | ForEach-Object { $_ })
+            Write-Host "minute metrics: $($minutes.Count) rows, e.g. $($minutes[0] | ConvertTo-Json -Compress)"
+            if ($minutes.Count -lt 1) { throw "no minute metrics written" }
             $s = Invoke-RestMethod "$base/api/sysmon" -Headers $h
             Write-Host "sysmon: $($s.plan.stage) - $($s.plan.summary)"
             Write-Host "sysmon facts: $($s.plan.facts | ConvertTo-Json -Compress -Depth 4)"
@@ -246,6 +266,10 @@ jobs:
           }
 
           if (-not (Test-Path (Join-Path $db "sessions.db"))) { throw "the smoke run wrote no sessions.db" }
+          # New storage (M2-1): the backfilled processes also go into the day file, with strings stored once.
+          $day = Get-ChildItem $db -Filter "events-*.db" | Select-Object -First 1
+          if (-not $day -or $day.Length -lt 8192) { throw "the smoke run wrote no events-YYYY-MM-DD.db" }
+          Write-Host "day file: $($day.Name) $($day.Length) bytes"
           $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5297" -NoNewWindow -PassThru
           try {
             $token = $null
@@ -270,6 +294,90 @@ jobs:
             if (-not ($running | Where-Object { $_.processName -eq "svchost.exe" })) { throw "svchost.exe was not backfilled" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      # Process events (M2-2): a process that lives well under a second is still recorded from ETW,
+      # with its start and stop under the same process key, its parent linked, its exit code, and
+      # (shortly after) the SHA-256 of its program file. Network and DNS (M2-3): the request and the
+      # lookup made here show up in the 5-minute and 1-hour buckets under this PowerShell.
+      - name: Process, network, DNS and watcher events
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "procdb"
+          # A fresh runner account has no Run key yet; the watcher arms the keys that exist when it starts.
+          New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Force | Out-Null
+          # The Task Scheduler's Operational log is off by default (events 106/140/141 need it); the task
+          # folder watcher covers machines where it stays off.
+          & wevtutil.exe sl "Microsoft-Windows-TaskScheduler/Operational" /e:true
+          $proc = Start-Process $exe -ArgumentList "collect","--interval","5","--duration","35","--data-dir",$db -NoNewWindow -PassThru
+          Start-Sleep -Seconds 10
+          foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
+          Start-Sleep -Seconds 2
+          foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
+          # Network and DNS from ETW (M2-3): a lookup and an HTTPS request from this PowerShell.
+          Resolve-DnsName "example.org" -Type A -DnsOnly -ErrorAction SilentlyContinue | Out-Null
+          try { Invoke-WebRequest "https://www.example.com/" -UseBasicParsing -TimeoutSec 15 | Out-Null } catch { Write-Host "request failed: $_" }
+          # Targeted watchers (M2-5): a new service, a scheduled task, a Run value and a script in Public.
+          & sc.exe create SrvCiProbe binPath= "C:\Windows\System32\cmd.exe /c exit 0" start= demand | Out-Host
+          & schtasks.exe /Create /TN "SrvCiProbe" /TR "C:\Windows\System32\cmd.exe /c exit 0" /SC ONCE /ST 23:59 /F | Out-Host
+          New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SrvCiProbe" -Value "C:\Users\Public\srv-ci-probe.cmd" -Force | Out-Null
+          Set-Content -Path "C:\Users\Public\srv-ci-probe.cmd" -Value "@exit 0"
+          Start-Sleep -Seconds 2
+          Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "SrvCiProbe"
+          & schtasks.exe /Delete /TN "SrvCiProbe" /F | Out-Host
+          & sc.exe delete SrvCiProbe | Out-Host
+          Remove-Item "C:\Users\Public\srv-ci-probe.cmd"
+          $proc.WaitForExit()
+          if ($proc.ExitCode -ne 0) { throw "collector exited with $($proc.ExitCode)" }
+
+          $page = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5296" -NoNewWindow -PassThru
+          try {
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Milliseconds 500
+              $file = Join-Path $db "web-token.txt"
+              if (Test-Path $file) { $token = (Get-Content $file -Raw).Trim() }
+            }
+            $rows = $null
+            for ($i = 0; $i -lt 20 -and $null -eq $rows; $i++) {
+              try { $rows = Invoke-RestMethod "http://127.0.0.1:5296/api/events/processes?hours=1&image=cmd.exe" -Headers @{ "X-Srv-Token" = $token } } catch { Start-Sleep -Milliseconds 500 }
+            }
+            $starts = @($rows | Where-Object { $_.kind -eq "start" -and $_.commandLine -like "*exit 7*" })
+            $stops = @($rows | Where-Object { $_.kind -eq "stop" -and $_.exitCode -eq 7 })
+            Write-Host "cmd.exe events: $($starts.Count) starts, $($stops.Count) stops; first: $($starts[0] | ConvertTo-Json -Compress)"
+            if ($starts.Count -lt 6) { throw "short-lived processes were missed: $($starts.Count) of 6 starts" }
+            if ($stops.Count -lt 6) { throw "stops with exit code 7 were missed: $($stops.Count) of 6" }
+            foreach ($s in $starts) {
+              if (-not ($stops | Where-Object processKey -eq $s.processKey)) { throw "no stop with the start's process key $($s.processKey)" }
+            }
+            if (-not ($starts | Where-Object { $_.parentKey })) { throw "no start was linked to its parent (pwsh)" }
+            if (-not ($starts | Where-Object { $_.image -like "?:\Windows\System32\cmd.exe" })) { throw "image is not a drive path: $($starts[0].image)" }
+            $all = Invoke-RestMethod "http://127.0.0.1:5296/api/events/processes?hours=1&limit=10000" -Headers @{ "X-Srv-Token" = $token }
+            $hashed = @($all | Where-Object { $_.sha256 })
+            Write-Host "process events: $($all.Count), with SHA-256: $($hashed.Count)"
+            if ($hashed.Count -lt 1) { throw "no program file was hashed" }
+
+            $h = @{ "X-Srv-Token" = $token }
+            $flows = Invoke-RestMethod "http://127.0.0.1:5296/api/events/network?hours=1&image=pwsh" -Headers $h
+            Write-Host "pwsh flows: $($flows | Select-Object remoteAddress, remotePort, protocol, outbound, connections, bytesSent, bytesReceived | ConvertTo-Json -Compress)"
+            $https = @($flows | Where-Object { $_.remotePort -eq 443 -and $_.protocol -eq "tcp" })
+            if ($https.Count -lt 1) { throw "the HTTPS request was not recorded in the network buckets" }
+            if (-not ($https | Where-Object { $_.outbound -and $_.connections -ge 1 -and $_.bytesReceived -gt 0 })) { throw "the HTTPS flow lacks the connection or the received bytes" }
+            $lookups = Invoke-RestMethod "http://127.0.0.1:5296/api/events/dns?hours=1" -Headers $h
+            Write-Host "dns: $(($lookups | ForEach-Object { "$([IO.Path]::GetFileName($_.image)) $($_.name) x$($_.count)" }) -join '; ')"
+            if (-not ($lookups | Where-Object { $_.name -eq "example.org" -and $_.image -like "*pwsh*" })) { throw "the DNS lookup of example.org by pwsh was not recorded (T4)" }
+
+            $watch = @(Invoke-RestMethod "http://127.0.0.1:5296/api/events/watch?hours=1&q=SrvCiProbe" -Headers $h | ForEach-Object { $_ })
+            $watch += @(Invoke-RestMethod "http://127.0.0.1:5296/api/events/watch?hours=1&q=srv-ci-probe" -Headers $h | ForEach-Object { $_ })
+            Write-Host "watch events: $(($watch | ForEach-Object { "$($_.area)/$($_.operation) $($_.target)" }) -join '; ')"
+            if (-not ($watch | Where-Object { $_.area -eq "service" -and $_.operation -eq "install" -and $_.target -eq "SrvCiProbe" })) { throw "the new service (7045) was not recorded" }
+            if (-not ($watch | Where-Object { $_.area -eq "task" -and $_.operation -eq "register" })) { throw "the scheduled task registration (106) was not recorded" }
+            if (-not ($watch | Where-Object { $_.area -eq "registry" -and $_.operation -eq "add" -and $_.target -like "HKU\*\Run\SrvCiProbe" })) { throw "the Run value was not recorded" }
+            if (-not ($watch | Where-Object { $_.area -eq "registry" -and $_.operation -eq "delete" -and $_.target -like "*\Run\SrvCiProbe" })) { throw "the Run value removal was not recorded" }
+            if (-not ($watch | Where-Object { $_.area -eq "file" -and $_.target -like "*\Public\srv-ci-probe.cmd" })) { throw "the script dropped in Public was not recorded" }
+          } finally {
+            Stop-Process -Id $page.Id -Force -ErrorAction SilentlyContinue
           }
 
       - name: Sysmon one-click enable, network view, system changes

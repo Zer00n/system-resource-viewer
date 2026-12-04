@@ -55,6 +55,20 @@ public static class AwayReportFormatter
             }
         }
 
+        if (r.SystemChanges.Count > 0)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"期间的系统改动（{r.SystemChanges.Count} 条）：");
+            foreach (var c in r.SystemChanges.Take(10))
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  {toLocal(c.TimeUtc):HH:mm:ss}  {c.Area}/{c.Operation}  {c.Target}");
+            }
+
+            if (r.SystemChanges.Count > 10)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  …另有 {r.SystemChanges.Count - 10} 条");
+            }
+        }
+
         var net = r.SysmonCounts.GetValueOrDefault(3);
         var dns = r.SysmonCounts.GetValueOrDefault(22);
         if (net + dns > 0)

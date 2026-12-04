@@ -1,7 +1,11 @@
 using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
+using Srv.Core.Metrics;
+using Srv.Core.Network;
+using Srv.Core.Processes;
 using Srv.Storage;
+using Srv.Storage.Events;
 
 namespace Srv.Engine;
 
@@ -17,6 +21,37 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
     private readonly object _gate = new();
     private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator()) with { Mode = mode };
     private EtwDiskCollector? _etw;
+    private MetricRing? _ring;
+    private EventStore? _events;
+
+    /// <summary>Recent 2-second frames, cut for a reader (see <see cref="ICollectorControl.RecentAsync"/>). Empty when not running.</summary>
+    public IReadOnlyList<MetricFrame> Recent(int minutes, int top) =>
+        _ring is { } r ? MetricFrames.Top(r.Since(DateTime.UtcNow.AddMinutes(-Math.Clamp(minutes, 1, 30))), Math.Clamp(top, 1, 50)) : [];
+
+    /// <summary>Writes the whole ring buffer into today's event file.</summary>
+    public async Task<FreezeResult> FreezeAsync(string? reason)
+    {
+        if (_ring is not { } ring)
+        {
+            return new FreezeResult(null, 0, "没有在采集，内存里没有可冻结的数据。");
+        }
+
+        if (_events is not { } events)
+        {
+            return new FreezeResult(null, 0, "采集没有写数据库（--no-db），无法保存快照。");
+        }
+
+        var frames = ring.All();
+        try
+        {
+            var row = await events.WriteSnapshotAsync(DateTime.UtcNow, reason, frames);
+            return new FreezeResult(row.TakenUtc, row.Frames, null);
+        }
+        catch (IOException e)
+        {
+            return new FreezeResult(null, 0, e.Message);
+        }
+    }
 
     /// <summary>Shrinks the file-name table (see <see cref="EtwDiskCollector.Trim"/>). No-op when not running.</summary>
     public void Trim(int level) => _etw?.Trim(level);
@@ -65,7 +100,8 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         var sysmonWindow = new SysmonWindow();
 
         var net = new NetCounter();
-        using var etw = new EtwDiskCollector(aggregator, processes, files, net);
+        var io = new IoCounter();
+        using var etw = new EtwDiskCollector(aggregator, processes, files, net, io);
         etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
         _etw = etw;
         using var sampler = new WindowsResourceSampler();
@@ -91,13 +127,101 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             ? "Database: off (--no-db)"
             : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
 
+        // The day files of the new storage (events-YYYY-MM-DD.db) and their monthly roll-up.
+        await using var events = options.DataDir is null ? null : new EventStore(options.DataDir, options.EventRetainDays);
+        events?.Start();
+        _events = events;
+        var metrics = options.DataDir is null ? null : new MetricsStore(options.DataDir);
+
+        // Process runs get a key from (PID, start time) and are linked to their parent's run.
+        var lineage = new ProcessTracker(VolumeMap.Read());
+        using var facts = events is null ? null : new FileFacts(events.Add);
+        if (events is not null)
+        {
+            etw.ProcessLifecycle += e =>
+            {
+                if (lineage.On(e) is not { } t)
+                {
+                    return;
+                }
+
+                var f = t.Kind == "start" ? facts!.Get(t.Image) : null;
+                events.Add(new ProcessEventRow(t.TimeUtc, t.Kind, t.ProcessKey, t.ParentKey, t.ProcessId, t.ParentProcessId, t.Image, t.CommandLine,
+                    null, t.SessionId, null, f?.OriginalFileName, f?.Sha256, f?.Signer, f?.SignStatus, "etw", t.ExitCode));
+            };
+        }
+
+        // Network in 5-minute buckets and DNS in 1-hour buckets, summed before anything is written;
+        // connection spacing per remote end for the beaconing rule.
+        var flows = FlowAggregator.FiveMinutes();
+        var lookups = DnsAggregator.OneHour();
+        var beacons = new BeaconTracker();
+        using var dns = events is null ? null : new DnsWatcher(processes, lookups.Add);
+        if (events is not null)
+        {
+            etw.Network += e =>
+            {
+                flows.Add(e);
+                if (e.Connect == true)
+                {
+                    beacons.Connected(e.TimeUtc, e.Image, e.RemoteAddress, e.RemotePort);
+                }
+            };
+            if (dns!.Start() is { } dnsProblem)
+            {
+                Console.Error.WriteLine(dnsProblem);
+            }
+        }
+
+        void SaveNetwork(bool all)
+        {
+            if (events is null)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            foreach (var f in flows.TakeFinished(now, all))
+            {
+                events.Add(new NetFlowRow(f.BucketUtc, f.Image, f.RemoteAddress, f.RemotePort, f.Protocol, f.Outbound, f.Connections, f.Sent, f.Received));
+            }
+
+            foreach (var d in lookups.TakeFinished(now, all))
+            {
+                events.Add(new DnsRow(d.BucketUtc, d.Image, d.Name, d.Status, d.Count, d.Answers is { Count: > 0 } a ? string.Join(';', a) : null));
+            }
+
+            foreach (var b in beacons.TakeFinished(now, all))
+            {
+                events.Add(new BeaconRow(b.HourUtc, b.Image, b.RemoteAddress, b.RemotePort, b.Connections, b.IntervalMeanSeconds, b.IntervalStdDevSeconds));
+            }
+        }
+
+        // Targeted watchers (persistence keys, startup/task folders, new executables, service/task/MSI/Defender
+        // log events) into watch_events. Log bookmarks live in sessions.db.
+        using var watchers = events is null ? null : new TargetedWatchers(
+            c => events.Add(new WatchEventRow(c.TimeUtc, c.Area, c.Operation, c.Target, null, c.Image, c.Detail)),
+            options.DataDir is null ? null : new SessionStore(options.DataDir));
+        if (watchers is not null)
+        {
+            watchers.Start();
+            Console.WriteLine($"Watchers: registry, files and event logs" + (watchers.Problems.Count > 0 ? $" ({watchers.Problems.Count} places not watched: {string.Join("; ", watchers.Problems.Take(3))})" : string.Empty));
+        }
+
         // Session boundaries from the System log, and what was already running before collection began.
         var sessions = options.DataDir is null ? null : new SessionTracker(new SessionStore(options.DataDir), options.SysmonChannel);
         if (sessions is not null)
         {
-            var (events, pollError) = sessions.Poll();
-            var (backfilled, backfillError) = sessions.Backfill(DateTime.UtcNow);
-            Console.WriteLine($"Sessions: {events} new boot/sleep/sign-in events, {backfilled} processes backfilled");
+            var (newEvents, pollError) = sessions.Poll();
+            var (backfilled, backfillError, starts) = sessions.Backfill(DateTime.UtcNow);
+            foreach (var b in starts)
+            {
+                lineage.Seed(b.ProcessId, b.TimeUtc, b.ProcessPath);
+                events?.Add(new ProcessEventRow(b.TimeUtc, "running", ProcessKey.Of(b.ProcessId, b.TimeUtc), null, b.ProcessId, null,
+                    b.ProcessPath ?? b.ProcessName, b.CommandLine, b.UserName, null, null, null, null, null, null, b.Source == "sysmon" ? "sysmon" : "backfill"));
+            }
+
+            Console.WriteLine($"Sessions: {newEvents} new boot/sleep/sign-in events, {backfilled} processes backfilled");
             foreach (var problem in new[] { pollError, backfillError }.OfType<string>())
             {
                 Console.Error.WriteLine(problem);
@@ -128,6 +252,14 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             jsonl = new StreamWriter(options.JsonlPath, append: true) { AutoFlush = true };
         }
 
+        // Every 2 seconds: every process into the 30-minute ring buffer, and per minute and program into
+        // minute_metrics. Its own sampler, so the window's CPU figures are not disturbed.
+        var ring = new MetricRing();
+        var minutes = new MinuteRollup();
+        using var ringStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var ringLoop = Task.Run(() => RunRing(ring, minutes, processes, io, events, ringStop.Token), CancellationToken.None);
+        _ring = ring;
+
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
         aggregator.Flush(); // discard events from session start-up
@@ -135,6 +267,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         TrySample(sampler, tracker, processes, net, files);
         var isWarmup = true;
         var windowsSincePoll = 0;
+        DateOnly? rolledOn = null;
         var awayThreshold = TimeSpan.FromMinutes(options.AwayMinutes);
         DateTime? awaySinceUtc = null;
         try
@@ -218,8 +351,23 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                     {
                         Console.Error.WriteLine(pollError);
                     }
+
+                    // Once a day (the first poll after midnight), finished days go into the month file.
+                    if (metrics is not null && DateOnly.FromDateTime(DateTime.Now) != rolledOn)
+                    {
+                        rolledOn = DateOnly.FromDateTime(DateTime.Now);
+                        try
+                        {
+                            metrics.RollUpPending(DateTime.UtcNow);
+                        }
+                        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+                        {
+                            Console.Error.WriteLine("Monthly roll-up failed: " + e.Message);
+                        }
+                    }
                 }
 
+                SaveNetwork(all: false);
                 isWarmup = false;
                 Update(s => s with
                 {
@@ -238,7 +386,22 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         }
         finally
         {
+            // Stopping: write the buckets still open, partial as they are.
+            SaveNetwork(all: true);
+            ringStop.Cancel();
+            await ringLoop;
+            foreach (var m in minutes.TakeFinished(DateTime.UtcNow, all: true))
+            {
+                events?.Add(new MinuteMetricRow(m.MinuteUtc, m.Image, m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes));
+            }
+
+            _ring = null;
+            _events = null;
             _etw = null;
+
+            // Stop the kernel session before the file-facts worker, the watchers and the event store
+            // are disposed, so no ETW callback reaches them afterwards.
+            etw.Dispose();
             sysmon?.Dispose();
             jsonl?.Dispose();
             Update(s => s with { Running = false });
@@ -253,6 +416,42 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         }
 
         Console.WriteLine("Collection stopped.");
+    }
+
+    private static async Task RunRing(MetricRing ring, MinuteRollup minutes, ProcessInfoCache processes, IoCounter io, EventStore? events, CancellationToken ct)
+    {
+        using var sampler = new WindowsResourceSampler(gpu: false);
+        var builder = new FrameBuilder(Environment.ProcessorCount);
+        using var timer = new PeriodicTimer(MetricRing.DefaultStep);
+        try
+        {
+            builder.Next(sampler.Sample(), io.Flush(), (_, n) => n);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    var frame = builder.Next(sampler.Sample(), io.Flush(), (pid, name) => processes.Get(pid, name).Path ?? name);
+                    if (frame is null)
+                    {
+                        continue;
+                    }
+
+                    ring.Add(frame);
+                    minutes.Add(frame);
+                    foreach (var m in minutes.TakeFinished(frame.TimeUtc))
+                    {
+                        events?.Add(new MinuteMetricRow(m.MinuteUtc, m.Image, m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes));
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or OutOfMemoryException)
+                {
+                    Console.Error.WriteLine("Ring buffer sample failed: " + e.Message);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     /// <summary>

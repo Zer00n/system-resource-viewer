@@ -103,7 +103,7 @@
 
 | PR | 内容 | 验收方式 | 规模 |
 |---|---|---|---|
-| M2-1 | 新存储：`state.db` / `events-YYYY-MM-DD.db` / `metrics-YYYY-MM.db`、字符串字典、批量提交、保留策略；`inventory.db`、`programs.db` 导入 `state.db`（先备份） | 单测 + CI 检查表结构和迁移 | L |
+| M2-1 | 新存储：`events-YYYY-MM-DD.db`（字符串字典、每秒或 500 条一次提交、14 天整文件删除）、`metrics-YYYY-MM.db`（每晚按小时汇总、90 天）、`process_key`；开机补录同时写入新库。`state.db` 与 `inventory.db` / `programs.db` 的合并挪到 M3-1：服务模式下这两个库现在由网页进程写，要等盘点和画像移进服务后才能并入服务独占的 `state.db` | 单测 + CI 检查新库生成 | L |
 | M2-2 | ETW 进程事件全字段 + `process_key`；哈希 / 签名异步缓存（先接现有签名检查，M4 换原生） | CI：只运行 1 秒的进程被记录 | M |
 | M2-3 | 网络改 ETW TcpIp 5 分钟聚合、DNS-Client 提供者 1 小时聚合、beacon 统计；Sysmon 降为补录 | CI：runner 上发起已知连接和 DNS 查询后能查到 | M |
 | M2-4 | 环形缓冲（30 分钟、2 秒、全部进程）、分钟指标（含现有磁盘归属）、冻结快照、每晚汇总月库 | 单测 + CI | M |

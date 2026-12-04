@@ -51,4 +51,18 @@ public interface ICollectorControl
     /// re-learns the names of open files. Does nothing when not collecting.
     /// </summary>
     Task TrimAsync(int level) => Task.CompletedTask;
+
+    /// <summary>
+    /// Ring-buffer frames (2 s) of the last <paramref name="minutes"/> minutes, each cut to its
+    /// <paramref name="top"/> busiest processes plus those doing disk I/O. Empty when not collecting.
+    /// </summary>
+    Task<IReadOnlyList<Metrics.MetricFrame>> RecentAsync(int minutes, int top) =>
+        Task.FromResult<IReadOnlyList<Metrics.MetricFrame>>([]);
+
+    /// <summary>Writes the whole ring buffer (every process) into today's event file.</summary>
+    Task<FreezeResult> FreezeAsync(string? reason) =>
+        Task.FromResult(new FreezeResult(null, 0, "没有在采集，内存里没有可冻结的数据。"));
 }
+
+/// <summary>Outcome of <see cref="ICollectorControl.FreezeAsync"/>: when it was taken and how many 2-second frames it holds, or why not.</summary>
+public sealed record FreezeResult(DateTime? TakenUtc, int Frames, string? Error);

@@ -7,11 +7,11 @@
 
 | 项 | 来源（任务书） | 状态 | 系统版本 | 备注 |
 |---|---|---|---|---|
-| 系统启动 / 关闭 | System，Kernel-General 12 / 13 | 未核实 | | |
-| 启动类型 | Kernel-Boot 27 boot type 字段 | 未核实 | | 字段取值对应关系见 open-questions T3 |
-| 睡眠 / 唤醒 | Kernel-Power 42；Power-Troubleshooter 1 | 未核实 | | |
+| 系统启动 / 关闭 | System，Kernel-General 12 / 13 | 已核实（CI） | Windows Server 2025 build 26100（windows-latest），2026-12-04 | 12 的 `StartTime`、13 的 `StopTime` 是 UTC 时间字段，比日志时间更准；M1-4 用它们 |
+| 启动类型 | Kernel-Boot 27 boot type 字段 | 部分核实（CI） | 同上 | 字段名 `BootType`，冷启动为 0；1 快速启动、2 休眠恢复待你本机核实（T3） |
+| 睡眠 / 唤醒 | Kernel-Power 42；Power-Troubleshooter 1 | 未核实 | | runner 不睡眠；按 42 的 `TargetState`、1 的 `SleepTime` / `WakeTime` 实现，另加现代待机 506 / 507 |
 | 异常关机 | Kernel-Power 41 | 未核实 | | |
-| 登录 / 注销 | Winlogon 7001 / 7002 | 未核实 | | |
+| 登录 / 注销 | Winlogon 7001 / 7002 | 已核实 7001（CI） | 同上 | 字段 `TSId`、`UserSid`；7002 待本机 |
 
 ## 系统事件日志（M2-5）
 

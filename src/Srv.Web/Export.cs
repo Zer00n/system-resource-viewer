@@ -39,7 +39,8 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
             reports.Network(from, to, 15, 5),
             inventory.Changes(from, to),
             programs.Alerts(200, from, to),
-            programs.List(from, to).Where(p => !p.Baseline && p.FirstSeenUtc >= from && p.FirstSeenUtc < to).ToList());
+            programs.List(from, to).Where(p => !p.Baseline && p.FirstSeenUtc >= from && p.FirstSeenUtc < to).ToList(),
+            reports.WatchEvents(from, to));
         var paths = m.Summary.DiskPrograms.Concat(m.Summary.FilePrograms).Select(p => p.ProcessPath)
             .Concat(m.Summary.ProcessStarts.Select(s => (string?)s.ProcessPath))
             .Concat(m.Resources.Programs.Select(p => p.ProcessPath))
@@ -95,7 +96,8 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
         NetworkReport Network,
         IReadOnlyList<InventoryChange> Changes,
         IReadOnlyList<AlertRecord> Alerts,
-        IReadOnlyList<ProgramProfile> NewPrograms);
+        IReadOnlyList<ProgramProfile> NewPrograms,
+        IReadOnlyList<Srv.Storage.Events.WatchEventRow> Watch);
 
     private sealed record Ctx(DocWriter W, IReadOnlyDictionary<string, ProgramProfile> Profiles, Func<DateTime, DateTime> ToLocal, bool Mask, DateTime FromUtc)
     {
@@ -264,6 +266,7 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
 
         Starts(c, s);
         Network(c, m.Network);
+        Watch(c, m.Watch);
 
         if (m.NewPrograms.Count > 0)
         {
@@ -354,6 +357,39 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
                 $"已知程序 {known.Count} 种（已折叠）",
                 known.Select(g => $"{g.First.ProcessName} ×{g.Count}（{c.P(g.First.ProcessPath)}）").ToList());
         }
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> WatchAreas = new Dictionary<string, string>
+    {
+        ["registry"] = "注册表", ["file"] = "文件", ["service"] = "服务", ["task"] = "计划任务", ["msi"] = "安装", ["defender"] = "Defender",
+    };
+
+    private static readonly IReadOnlyDictionary<string, string> WatchOperations = new Dictionary<string, string>
+    {
+        ["add"] = "新增", ["set"] = "修改", ["delete"] = "删除", ["create"] = "新建", ["rename"] = "改名", ["install"] = "安装",
+        ["uninstall"] = "卸载", ["register"] = "注册", ["update"] = "更新", ["config"] = "配置变化", ["detect"] = "检出", ["action"] = "处置",
+    };
+
+    /// <summary>What the targeted watchers saw: persistence keys, startup folders, new executables and the system logs.</summary>
+    private static void Watch(Ctx c, IReadOnlyList<Srv.Storage.Events.WatchEventRow> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        c.W.Heading($"定点监听（{rows.Count} 条）");
+        c.W.Table(
+            ["时间", "类别", "动作", "对象", "详情"],
+            rows.OrderByDescending(r => r.TimeUtc).Take(200).Select(r => new TableRow(
+                [
+                    c.Time(r.TimeUtc),
+                    WatchAreas.GetValueOrDefault(r.Area, r.Area),
+                    WatchOperations.GetValueOrDefault(r.Operation, r.Operation),
+                    c.P(r.Target),
+                    c.P(r.Detail ?? r.Image),
+                ],
+                r.Area == "defender" ? "suspicious" : null)).ToList());
     }
 
     private static void Network(Ctx c, NetworkReport n)

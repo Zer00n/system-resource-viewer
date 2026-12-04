@@ -7,16 +7,17 @@ namespace Srv.Engine;
 /// Takes a <see cref="SystemSample"/>: every process's CPU time and memory in one
 /// NtQuerySystemInformation call, whole-machine CPU and memory, and GPU use from PDH.
 /// </summary>
-internal sealed partial class WindowsResourceSampler : IDisposable
+/// <param name="gpu">Read the GPU counters too (PDH, the costly part); off for the 2-second ring buffer.</param>
+internal sealed partial class WindowsResourceSampler(bool gpu = true) : IDisposable
 {
     private const int SystemProcessInformation = 5;
     private const uint StatusInfoLengthMismatch = 0xC0000004;
 
-    private readonly GpuReader _gpu = new();
+    private readonly GpuReader? _gpu = gpu ? new() : null;
     private IntPtr _buffer;
     private int _bufferSize;
 
-    public string? GpuProblem => _gpu.Problem;
+    public string? GpuProblem => _gpu?.Problem;
 
     public SystemSample Sample()
     {
@@ -33,7 +34,7 @@ internal sealed partial class WindowsResourceSampler : IDisposable
             (long)mem.TotalPhys,
             (long)mem.AvailPhys,
             processes,
-            _gpu.Read());
+            _gpu?.Read());
     }
 
     private unsafe List<ProcessCpuSample> ReadProcesses()
@@ -85,7 +86,7 @@ internal sealed partial class WindowsResourceSampler : IDisposable
 
     public void Dispose()
     {
-        _gpu.Dispose();
+        _gpu?.Dispose();
         if (_buffer != IntPtr.Zero)
         {
             Marshal.FreeHGlobal(_buffer);

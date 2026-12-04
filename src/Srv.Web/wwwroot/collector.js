@@ -17,6 +17,7 @@
   const banner = el('col-banner');
   const bannerText = el('col-banner-text');
   const elevate = /** @type {HTMLButtonElement} */ (el('col-elevate'));
+  const freeze = /** @type {HTMLButtonElement} */ (el('col-freeze'));
   /** @type {Status|null} */
   let last = null;
   let restarting = false;
@@ -49,12 +50,15 @@
     // @ts-ignore read by app.js
     window.srvCollecting = s.running;
     toggle.hidden = !s.canControl;
+    freeze.hidden = !s.running;
     toggle.disabled = false;
     if (s.running) {
       const since = s.startedUtc ? new Date(s.startedUtc).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-      pill.textContent = `${s.mode === 'service' ? '服务采集中' : '采集中'} · ${since} 起 · ${s.windows} 个窗口`;
-      pill.className = 'pill live';
-      pill.title = s.sysmon === 'reading' ? 'Sysmon 已接入' : `Sysmon 未接入：${s.sysmon || ''}`;
+      const lost = s.etwEventsLost > 0 ? ` · 丢事件 ${s.etwEventsLost.toLocaleString('zh-CN')}` : '';
+      pill.textContent = `${s.mode === 'service' ? '服务采集中' : '采集中'} · ${since} 起 · ${s.windows} 个窗口${lost}`;
+      pill.className = s.etwEventsLost > 0 ? 'pill live warn' : 'pill live';
+      pill.title = (s.sysmon === 'reading' ? 'Sysmon 已接入' : `Sysmon 未接入：${s.sysmon || ''}`)
+        + `\n内核丢弃的事件：${s.etwEventsLost}（缓冲区满时丢，非 0 表示读写量偏低）`;
       toggle.textContent = '停止采集';
       toggle.classList.remove('on');
     } else {
@@ -106,6 +110,21 @@
         : e.message, e.needAdmin);
       toggle.disabled = false;
       poll();
+    }
+  });
+
+  freeze.addEventListener('click', async () => {
+    freeze.disabled = true;
+    try {
+      const r = await fetch('api/metrics/freeze?reason=' + encodeURIComponent('页面冻结'), { method: 'POST', credentials: 'same-origin' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      const at = new Date(data.takenUtc).toLocaleTimeString('zh-CN', { hour12: false });
+      notice(`已冻结：${at} 前 ${Math.round(data.frames * 2 / 60)} 分钟的 ${data.frames} 帧（每 2 秒一帧、全部进程）存进了当天的事件库。`);
+    } catch (err) {
+      notice('冻结失败：' + String(err instanceof Error ? err.message : err));
+    } finally {
+      freeze.disabled = false;
     }
   });
 

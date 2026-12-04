@@ -116,7 +116,7 @@ srv-collector.exe service uninstall                    # 停止并移除服务�
 
 每次开始采集时，程序还会补录在它之前就已经在运行的进程（路径、命令行、父进程、启动时间）；装了 Sysmon 的话，再从 Sysmon 日志里补上本次会话开始以来、采集开始之前启动过的进程。这样开机后到采集开始之间不是空白。
 
-目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），网页上的会话视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
+目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），进程事件用 `/api/events/processes?hours=1&image=cmd.exe`；网络按 5 分钟、每进程每目标聚合，用 `/api/events/network?hours=1&image=chrome.exe`；DNS 查询（来自 DNS-Client ETW，带发起进程）按 1 小时聚合，用 `/api/events/dns?q=example.org`；同一进程连同一目标 3 次以上时记录间隔统计（均值、标准差，用来发现定时外连），用 `/api/events/beacons`，采集时内存里保留最近 30 分钟、每 2 秒一帧的全部进程 CPU、内存和磁盘读写（`/api/metrics/recent?minutes=5&top=10`），`POST /api/metrics/freeze` 把整段写进当天的事件文件作为快照（`/api/events/snapshots`、`/api/events/snapshot?taken=`），每分钟按程序汇总的指标用 `/api/events/minutes`，网页的“启动的程序”“谁在联网”、离开报告和导出在有新库数据时改读新库（内核看到的每个进程启动、ETW 网络流和 DNS-Client 查询），没有时仍读 Sysmon；按目录的磁盘明细仍来自 `srv-YYYY-MM-DD.db`。采集时顶栏有“冻结”按钮，内核丢事件时状态条显示丢失数。定点监听（持久化相关注册表键、启动文件夹、计划任务目录、常见落地目录里新出现的可执行文件，以及系统日志里的新建服务、计划任务、MSI 安装卸载、Defender 配置变化和检出）用 `/api/events/watch?area=registry`（计划任务的 106 / 140 / 141 事件要求“任务计划程序 / 操作”日志已启用，Windows 默认关闭；关闭时靠 `System32\Tasks` 目录监听记录任务的新建和删除，本程序不替你改这个设置），网页上的视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
 
 ## 启用 Sysmon
 
@@ -166,6 +166,16 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 采集器默认把每个窗口写入 SQLite，每天一个文件（`srv-YYYY-MM-DD.db`），默认保留 7 天（包括当天），超过的文件会自动删除。存放位置默认是 `D:\SystemResourceViewer\data`；没有 D 盘时，改放在 `%ProgramData%\SystemResourceViewer\data`。可以用 `--data-dir` 指定位置，用 `--retain-days` 指定保留天数，用 `--no-db` 关闭写库。
 
 每个窗口保存前 10 个进程、每个进程前 3 个目录；控制台只显示 `--top` 指定的数量。
+
+新的存储正在逐步接入（任务书第 7 节）。目前已经开始写的有：
+
+| 文件 | 内容 | 保留 |
+| --- | --- | --- |
+| `events-YYYY-MM-DD.db` | 按天的事件：进程事件（每个进程的启动和退出，来自内核 ETW，只活不到一秒的进程也在；加上采集开始时补录的进程；程序文件的 SHA-256 和原始文件名在后台算好后记入 `file_facts`）、网络和 DNS 聚合、定点监听事件、分钟指标。路径、命令行、域名、用户名等字符串每个文件只存一次，表里存编号；进程用 `process_key`（PID 加启动时间的哈希）标识，不怕 PID 复用 | 14 天，过期整个文件删除 |
+| `metrics-YYYY-MM.db` | 每天把前一天的分钟指标按小时、按程序汇总进月库 | 90 天 |
+
+旧的 `srv-YYYY-MM-DD.db` 照常写，网页在 M2 后半段改读新库之前仍然读它。
+
 
 | 表 | 内容 |
 | --- | --- |

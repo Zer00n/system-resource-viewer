@@ -17,6 +17,9 @@ internal sealed record Options
     public bool IncludeMonitors { get; init; }
     public string? DataDir { get; init; } = DefaultDataDir();
     public int RetainDays { get; init; } = 7;
+
+    /// <summary>Days of <c>events-YYYY-MM-DD.db</c> files kept (task book: 14).</summary>
+    public int EventRetainDays { get; init; } = Srv.Storage.Events.EventStore.DefaultRetainDays;
     public int AwayMinutes { get; init; } = 5;
     public int? WebPort { get; init; }
 
