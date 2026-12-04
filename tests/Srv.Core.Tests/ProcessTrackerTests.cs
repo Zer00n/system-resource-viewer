@@ -98,4 +98,14 @@ public sealed class ProcessTrackerTests
             }
         }
     }
+
+    [Theory]
+    [InlineData("\"C:\\Windows\\system32\\cmd.exe\" /c \"exit 7\"", "cmd.exe", "C:\\Windows\\system32\\cmd.exe")]
+    [InlineData("C:\\Windows\\System32\\svchost.exe -k netsvcs", "svchost.exe", "C:\\Windows\\System32\\svchost.exe")]
+    [InlineData("cmd /c dir", "cmd.exe", null)]
+    [InlineData("\"C:\\Temp\\evil.exe\" x", "cmd.exe", null)]
+    [InlineData("\"C:\\unterminated", "x.exe", null)]
+    [InlineData(null, "x.exe", null)]
+    public void Path_from_command_line_only_when_it_names_the_image(string? commandLine, string image, string? expected) =>
+        Assert.Equal(expected, ProcessTracker.PathFromCommandLine(commandLine, image));
 }

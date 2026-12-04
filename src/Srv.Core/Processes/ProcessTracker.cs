@@ -48,7 +48,7 @@ public sealed class ProcessTracker(IReadOnlyDictionary<string, string> volumeDri
             if (e.Start)
             {
                 var key = ProcessKey.Of(e.ProcessId, e.TimeUtc);
-                var image = ToDosPath(e.KernelImage, volumeDrives) ?? e.ImageName;
+                var image = ToDosPath(e.KernelImage, volumeDrives) ?? PathFromCommandLine(e.CommandLine, e.ImageName) ?? e.ImageName;
                 long? parentKey = _running.TryGetValue(e.ParentProcessId, out var parent) && parent.StartUtc <= e.TimeUtc ? parent.Key : null;
                 _running[e.ProcessId] = (key, e.TimeUtc, image);
                 return new TrackedProcessEvent("start", e.TimeUtc, key, parentKey, e.ProcessId, e.ParentProcessId, image, e.CommandLine, e.SessionId, null);
@@ -61,6 +61,45 @@ public sealed class ProcessTracker(IReadOnlyDictionary<string, string> volumeDri
 
             return new TrackedProcessEvent("stop", e.TimeUtc, run.Key, null, e.ProcessId, null, run.Image ?? ToDosPath(e.KernelImage, volumeDrives) ?? e.ImageName, null, e.SessionId, e.ExitCode);
         }
+    }
+
+    /// <summary>
+    /// The program path at the start of a command line, when it is a full drive path whose file name is
+    /// <paramref name="imageName"/>. The classic kernel provider gives only the file name; Windows writes
+    /// the full path first in most command lines, and the name check keeps a spoofed first word out.
+    /// </summary>
+    public static string? PathFromCommandLine(string? commandLine, string? imageName)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine) || string.IsNullOrEmpty(imageName))
+        {
+            return null;
+        }
+
+        var text = commandLine.TrimStart();
+        string first;
+        if (text.StartsWith('"'))
+        {
+            var close = text.IndexOf('"', 1);
+            if (close < 0)
+            {
+                return null;
+            }
+
+            first = text[1..close];
+        }
+        else
+        {
+            var space = text.IndexOf(' ');
+            first = space < 0 ? text : text[..space];
+        }
+
+        if (first.Length < 4 || first[1] != ':' || first[2] != '\\' || !char.IsAsciiLetter(first[0]))
+        {
+            return null;
+        }
+
+        var name = first[(first.LastIndexOf('\\') + 1)..];
+        return name.Equals(imageName, StringComparison.OrdinalIgnoreCase) ? first : null;
     }
 
     /// <summary><c>\Device\HarddiskVolume3\Windows\x.exe</c> → <c>C:\Windows\x.exe</c> with the volume map; other forms unchanged; null stays null.</summary>
