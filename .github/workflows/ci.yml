@@ -125,6 +125,35 @@ jobs:
           if ($LASTEXITCODE -ne 1) { throw "missing data folder should exit with 1, got $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
+      - name: Native signature check (System32)
+        shell: pwsh
+        run: |
+          # M4-1: WinVerifyTrust plus catalogs. A System32 file we call anything but valid must also fail
+          # Get-AuthenticodeSignature, otherwise it is a false positive.
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $dirs = @("$env:SystemRoot\System32", "$env:SystemRoot\System32\drivers")
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $rows = @(& $exe sigcheck --json @dirs | Out-String | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0) { throw "sigcheck failed with $LASTEXITCODE" }
+          $sw.Stop()
+          $rows | Group-Object status | ForEach-Object { Write-Host "  $($_.Name): $($_.Count)" }
+          Write-Host ("{0} files in {1:N1} s, catalog-signed: {2}" -f $rows.Count, $sw.Elapsed.TotalSeconds, @($rows | Where-Object catalog).Count)
+          if ($rows.Count -lt 500) { throw "too few files checked: $($rows.Count)" }
+          $valid = @($rows | Where-Object status -eq "valid")
+          if ($valid.Count -lt $rows.Count * 0.9) { throw "only $($valid.Count) of $($rows.Count) valid" }
+          if (@($valid | Where-Object { -not $_.thumbprint -or -not $_.signer }).Count -gt 0) { throw "valid signatures without signer or thumbprint" }
+          $k32 = $rows | Where-Object { $_.path -like "*\System32\kernel32.dll" }
+          if ($k32.status -ne "valid" -or $k32.signer -notlike "*Microsoft*") { throw "kernel32.dll: $($k32 | ConvertTo-Json -Compress)" }
+          $notepad = $rows | Where-Object { $_.path -like "*\System32\notepad.exe" }
+          Write-Host "notepad.exe: $($notepad | ConvertTo-Json -Compress)"
+          $wrong = @()
+          foreach ($r in $rows | Where-Object status -ne "valid") {
+            $ps = (Get-AuthenticodeSignature -LiteralPath $r.path).Status
+            Write-Host "  $($r.status) (PowerShell: $ps) $($r.path)"
+            if ($ps -eq "Valid") { $wrong += $r }
+          }
+          if ($wrong.Count -gt 0) { throw "$($wrong.Count) files we call not valid are valid to Get-AuthenticodeSignature" }
+
       - name: Web UI
         shell: pwsh
         run: |
@@ -209,7 +238,7 @@ jobs:
             $clean = Invoke-RestMethod "$base/api/health/cleanup" -Method Post -Headers $h
             if (-not $clean.cleanup.manual) { throw "manual cleanup did not run" }
 
-            # Program profiles: the signature check runs through PowerShell.
+            # Program profiles: native signature check, thumbprint and hash.
             $null = Invoke-RestMethod "$base/api/programs/refresh" -Method Post -Headers $h -TimeoutSec 300
             $list = Invoke-RestMethod "$base/api/programs?from=$from&to=$to" -Headers $h
             Write-Host "programs: $($list.programs.Count), status: $($list.status | ConvertTo-Json -Compress)"
@@ -217,6 +246,7 @@ jobs:
             if ($list.programs.Count -lt 1) { throw "no programs profiled" }
             $signed = @($list.programs | Where-Object signature -eq "valid")
             if ($signed.Count -lt 1) { throw "no program has a valid signature" }
+            if (-not $signed[0].detail.thumbprint -or -not $signed[0].detail.sha256) { throw "signed program without thumbprint or hash: $($signed[0] | ConvertTo-Json -Compress -Depth 3)" }
             $own = @($list.programs | Where-Object { $_.path -like "*srv-collector.exe" })
             if ($own.Count -eq 1 -and $own[0].signature -ne "unsigned") { throw "srv-collector.exe should be unsigned, got $($own[0].signature)" }
             $mark = Invoke-RestMethod "$base/api/programs/mark" -Method Put -ContentType "application/json" -Headers $h -Body (@{ path = $signed[0].path; mark = "known" } | ConvertTo-Json)

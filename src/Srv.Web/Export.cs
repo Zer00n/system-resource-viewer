@@ -124,7 +124,7 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
                 tags.Add("可疑");
             }
 
-            if (p.Signature is SignatureStatus.Unsigned or SignatureStatus.Invalid or SignatureStatus.Untrusted)
+            if (p.Signature is SignatureStatus.Unsigned or SignatureStatus.Invalid or SignatureStatus.Untrusted or SignatureStatus.Revoked or SignatureStatus.Expired)
             {
                 tags.Add(ProgramProfiler.SignatureText(p.Signature, null));
             }

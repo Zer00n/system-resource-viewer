@@ -97,6 +97,8 @@ public sealed class ProgramProfiler(AwayReportBuilder reports, ProgramStore stor
         SignatureStatus.Unsigned => "未签名",
         SignatureStatus.Invalid => "签名无效（文件在签名后被改动）",
         SignatureStatus.Untrusted => signer is null ? "签名不受信任" : $"签名不受信任（{signer}）",
+        SignatureStatus.Revoked => signer is null ? "签名证书已被吊销" : $"签名证书已被吊销（{signer}）",
+        SignatureStatus.Expired => signer is null ? "签名证书已过期" : $"签名证书已过期（{signer}）",
         SignatureStatus.Unknown => "无法检查签名",
         _ => "尚未检查",
     };

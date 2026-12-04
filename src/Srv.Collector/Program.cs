@@ -7,6 +7,7 @@ ReportCommand.UseUtf8();
 // srv-collector                -> the page, browse mode; "采集" on the page starts collecting
 // srv-collector collect ...    -> collect in the console (the M1 behaviour)
 // srv-collector report ...     -> away reports as text
+// srv-collector sigcheck ...   -> native signature check on files or folders (diagnostic, CI)
 var command = args.Length > 0 && !args[0].StartsWith('-') && args[0] != "/?" ? args[0] : null;
 var rest = command is null ? args : args[1..];
 switch (command)
@@ -25,6 +26,8 @@ switch (command)
         return ReportCommand.Run(rest);
     case "service":
         return await ServiceCommand.RunAsync(rest);
+    case "sigcheck":
+        return SigCheckCommand.Run(rest);
     default:
         Console.Error.WriteLine($"error: unknown command '{command}'");
         Console.Error.WriteLine();

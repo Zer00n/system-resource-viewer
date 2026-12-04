@@ -242,6 +242,12 @@ public static partial class LlmPrompt
             case SignatureStatus.Untrusted:
                 notes.Add("签名不受信任");
                 break;
+            case SignatureStatus.Revoked:
+                notes.Add("签名证书已被吊销");
+                break;
+            case SignatureStatus.Expired:
+                notes.Add("签名证书已过期");
+                break;
         }
 
         if (!p.Baseline && p.FirstSeenUtc >= rangeStartUtc)
