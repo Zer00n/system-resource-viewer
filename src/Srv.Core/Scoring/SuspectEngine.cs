@@ -80,6 +80,9 @@ public static partial class SuspectEngine
         InventoryKind.ShellExtension, InventoryKind.UrlProtocol, InventoryKind.SystemHook,
     };
 
+    // Subscriptions Windows itself creates.
+    private static readonly HashSet<string> DefaultWmi = new(StringComparer.OrdinalIgnoreCase) { "SCM Event Log Consumer", "BVTConsumer" };
+
     private static readonly HashSet<string> Unreducible = new(StringComparer.Ordinal)
     {
         R.MasqRtlo, R.SigInvalid, R.PersistHiddenTask, R.PersistDefenderExclusion, R.PersistIfeoDebugger,
@@ -261,10 +264,10 @@ public static partial class SuspectEngine
             case InventoryKind.Task when flags.Contains("no_sd"):
                 b.Hit(R.PersistHiddenTask, R.Weight(R.PersistHiddenTask), new Evidence(at + ".flags", "no_sd"), new Evidence("task", item.Key));
                 break;
-            case InventoryKind.Ifeo:
+            case InventoryKind.Ifeo when !item.Key.StartsWith(@"Assoc\", StringComparison.OrdinalIgnoreCase) || flags.Contains("non_default"):
                 b.Hit(R.PersistIfeoDebugger, R.Weight(R.PersistIfeoDebugger), new Evidence(at, item.Key), new Evidence("runs", item.Path ?? item.Target ?? string.Empty));
                 break;
-            case InventoryKind.Wmi:
+            case InventoryKind.Wmi when !DefaultWmi.Contains(item.Name):
                 b.Hit(R.PersistWmiSubscription, R.Weight(R.PersistWmiSubscription), new Evidence(at, item.Name), new Evidence("runs", Clip(item.Path ?? item.Detail ?? string.Empty)));
                 break;
             case InventoryKind.Service:

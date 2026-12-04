@@ -434,6 +434,11 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             // Stop the kernel session before the file-facts worker, the watchers and the event store
             // are disposed, so no ETW callback reaches them afterwards.
             etw.Dispose();
+            if (etw.DllLoadsSeen > 0 || events is not null)
+            {
+                Console.WriteLine($"DLL loads seen: {etw.DllLoadsSeen}, side-load candidates: {etw.SideLoadsFound}");
+            }
+
             sysmon?.Dispose();
             jsonl?.Dispose();
             Update(s => s with { Running = false });

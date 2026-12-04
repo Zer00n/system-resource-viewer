@@ -198,6 +198,19 @@ public class SuspectEngineTests
     }
 
     [Fact]
+    public void Default_file_associations_and_Windows_own_wmi_subscription_are_not_scored()
+    {
+        Assert.Empty(SuspectEngine.Score(Input(persistence:
+        [
+            Fact("ifeo", @"Assoc\exefile", null),
+            Fact("ifeo", @"Assoc\txtfile", @"C:\Windows\System32\notepad.exe %1", @"C:\Windows\System32\notepad.exe"),
+            Fact("wmi", "SCM Event Log Consumer", null),
+        ])));
+        var hijack = SuspectEngine.Score(Input(persistence: [Fact("ifeo", @"Assoc\exefile", @"C:\x\evil.exe ""%1""", @"C:\x\evil.exe", "non_default")]));
+        Assert.Contains(hijack.Single().Hits, h => h.Rule == R.PersistIfeoDebugger);
+    }
+
+    [Fact]
     public void Trusted_common_signer_and_protected_folder_take_points_off()
     {
         var path = @"C:\Program Files\Vendor\app.exe";

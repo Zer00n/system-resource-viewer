@@ -656,7 +656,7 @@ jobs:
             try { Add-MpPreference -ExclusionPath "C:\SrvCiExcluded" -ErrorAction Stop; $exclusion = $true } catch { Write-Host "::notice::Defender exclusion not added: $($_.Exception.Message)" }
 
             # M4-3: activity for the process, command-line, network and side-load rules, seen by the collector.
-            $act = Join-Path $env:RUNNER_TEMP "m43"
+            $act = Join-Path $env:RUNNER_TEMP "srvci-m43"
             New-Item -ItemType Directory -Path $act -Force | Out-Null
             Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\WINWORD.EXE"
             Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\svchost.exe"
@@ -677,6 +677,9 @@ jobs:
             }
             $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
             Start-Sleep -Seconds 3
+            $loadsPy = Join-Path $env:RUNNER_TEMP "loads.py"
+            Set-Content $loadsPy "import sqlite3,glob,sys`nfor f in glob.glob(sys.argv[1]+'/events-*.db'):`n  c=sqlite3.connect(f)`n  try:`n    print(f, c.execute('select count(*) from image_loads').fetchone()[0])`n    for r in c.execute('select i.text,d.text from image_loads l join strings i on i.id=l.image_id join strings d on d.id=l.dll_id limit 20'): print('  ',r)`n  except Exception as e: print(f,e)"
+            python $loadsPy $db
 
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode)"
@@ -705,9 +708,9 @@ jobs:
               "*System32\notepad.exe*" = @("PERSIST_IFEO_DEBUGGER")
               "*SrvCiGone*" = @("ORPHAN_PERSISTENCE")
               "*WINWORD.EXE → cmd.exe*" = @("PROC_OFFICE_SPAWN_SHELL")
-              "*m43\svchost.exe*" = @("MASQ_SYSPROC_PARENT")
+              "*srvci-m43\svchost.exe*" = @("MASQ_SYSPROC_PARENT")
               "*powershell.exe*" = @("CMD_SUSPICIOUS")
-              "*m43\version.dll*" = @("SIDELOAD_UNSIGNED_SYSDLL")
+              "*srvci-m43\version.dll*" = @("SIDELOAD_UNSIGNED_SYSDLL")
               "*\pwsh.exe*" = @("NET_DGA_LIKE", "NET_DIRECT_IP", "NET_BEACON")
             }
             if ($exclusion) { $expect["*SrvCiExcluded*"] = @("PERSIST_DEFENDER_EXCLUSION") }

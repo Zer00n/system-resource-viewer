@@ -106,8 +106,10 @@ internal sealed class EtwDiskCollector : IDisposable
         {
             kernel.ImageLoad += e =>
             {
+                Interlocked.Increment(ref _dllLoads);
                 if (e.ProcessID != _selfPid && SideLoad is { } handler && filter.Candidate(e.FileName, _processes.Get(e.ProcessID, null).Path) is { } image)
                 {
+                    Interlocked.Increment(ref _sideLoadsFound);
                     handler(e.TimeStamp.ToUniversalTime(), e.ProcessID, image, filter.Dos(e.FileName ?? string.Empty));
                 }
             };
@@ -210,6 +212,13 @@ internal sealed class EtwDiskCollector : IDisposable
         (dest is not null && System.Net.IPAddress.IsLoopback(dest)) || (source is not null && System.Net.IPAddress.IsLoopback(source));
 
     private SideLoadFilter? _sideLoads;
+    private long _dllLoads;
+    private long _sideLoadsFound;
+
+    /// <summary>DLL loads seen (all of them) and side-load candidates passed on.</summary>
+    public long DllLoadsSeen => Interlocked.Read(ref _dllLoads);
+
+    public long SideLoadsFound => Interlocked.Read(ref _sideLoadsFound);
 
     /// <summary>
     /// A process loaded a DLL from its own folder that has the name of a System32 DLL: (time, pid,
