@@ -3,12 +3,6 @@ using Srv.Storage;
 
 namespace Srv.Web;
 
-/// <summary>Reads what is installed or registered on this PC; implemented by the Windows collector.</summary>
-public interface IInventorySource
-{
-    Task<InventorySnapshot> ReadAsync(CancellationToken ct);
-}
-
 /// <summary>What the page shows about the last scan.</summary>
 public sealed record InventoryStatus(bool Available, bool Scanning, DateTime? LastScanUtc, int? LastChanges, string? LastError);
 

@@ -2,7 +2,7 @@ using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
 using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Learns the names of files that were already open before the main session started.

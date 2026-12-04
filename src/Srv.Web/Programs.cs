@@ -1,13 +1,7 @@
+using Srv.Core;
 using Srv.Storage;
 
 namespace Srv.Web;
-
-/// <summary>Reads a program file's signature and version info; implemented by the Windows collector.</summary>
-public interface IProgramInspector
-{
-    /// <summary>Facts for each path. A path left out of the result could not be read.</summary>
-    Task<IReadOnlyList<ProgramFacts>> InspectAsync(IReadOnlyList<string> paths, CancellationToken ct);
-}
 
 /// <summary>What the page shows about the profiler.</summary>
 public sealed record ProfilerStatus(bool CanInspect, DateTime? LastRunUtc, int Programs, DateTime CreatedUtc, DateTime LearningUntilUtc, string? LastError);

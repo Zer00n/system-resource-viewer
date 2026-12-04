@@ -192,3 +192,9 @@ public static class InventoryParsing
         return string.IsNullOrEmpty(s) || s.StartsWith("$(", StringComparison.Ordinal) || s.StartsWith('@') ? null : s;
     }
 }
+
+/// <summary>Reads what is installed or registered on this PC; implemented by the Windows collector.</summary>
+public interface IInventorySource
+{
+    Task<InventorySnapshot> ReadAsync(CancellationToken ct);
+}

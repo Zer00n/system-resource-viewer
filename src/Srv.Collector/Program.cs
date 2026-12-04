@@ -1,4 +1,5 @@
 using Srv.Collector;
+using Srv.Engine;
 using Srv.Web;
 
 ReportCommand.UseUtf8();
@@ -22,6 +23,8 @@ switch (command)
         return await CollectAsync(rest);
     case "report":
         return ReportCommand.Run(rest);
+    case "service":
+        return await ServiceCommand.RunAsync(rest);
     default:
         Console.Error.WriteLine($"error: unknown command '{command}'");
         Console.Error.WriteLine();
@@ -53,6 +56,12 @@ static async Task<int> CollectAsync(string[] args)
     if (!CollectorSession.IsAdministrator())
     {
         Console.Error.WriteLine("Collecting needs administrator rights (kernel ETW). Run it from an elevated terminal, or start srv-collector without arguments and use the page.");
+        return 1;
+    }
+
+    if (WindowsServiceManager.Query().Running)
+    {
+        Console.Error.WriteLine("The service is collecting already (service mode); a second collector would take over its ETW session. Stop it with 'srv-collector service uninstall' first.");
         return 1;
     }
 

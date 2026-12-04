@@ -25,10 +25,10 @@ public sealed class CollectorApiTests : IAsyncDisposable
         }
     }
 
-    private async Task<HttpClient> Client(ICollectorControl? control)
+    private async Task<HttpClient> Client(ICollectorControl? control, IServiceControl? service = null)
     {
         Directory.CreateDirectory(_dir);
-        var app = WebServer.Build(new WebOptions(_dir, 0, Token, _dir, Collector: control), b => b.WebHost.UseTestServer());
+        var app = WebServer.Build(new WebOptions(_dir, 0, Token, _dir, Collector: control, Service: service), b => b.WebHost.UseTestServer());
         await app.StartAsync();
         _apps.Add(app);
         var client = app.GetTestClient();
@@ -101,8 +101,83 @@ public sealed class CollectorApiTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, (await c.PostAsync("api/collector/start", null)).StatusCode);
     }
 
+    [Fact]
+    public async Task In_service_mode_the_page_does_not_start_a_second_collector()
+    {
+        var fake = new FakeControl(isAdmin: true) { Mode = "service" };
+        var c = await Client(fake);
+        Assert.Equal("service", (await Json(await c.GetAsync("api/collector"))).GetProperty("mode").GetString());
+        var r = await c.PostAsync("api/collector/start", null);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Contains("服务", (await Json(r)).GetProperty("error").GetString());
+        Assert.Equal(0, fake.Starts);
+    }
+
+    [Fact]
+    public async Task Service_can_be_installed_and_removed_from_the_page()
+    {
+        var service = new FakeService();
+        var c = await Client(new FakeControl(isAdmin: false), service);
+
+        var s = await Json(await c.GetAsync("api/service"));
+        Assert.True(s.GetProperty("supported").GetBoolean());
+        Assert.False(s.GetProperty("installed").GetBoolean());
+
+        var installed = await c.PostAsync("api/service/install", null);
+        Assert.Equal(HttpStatusCode.OK, installed.StatusCode);
+        Assert.True((await Json(installed)).GetProperty("running").GetBoolean());
+
+        service.Error = "已取消：没有同意管理员权限。";
+        var refused = await c.PostAsync("api/service/uninstall", null);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("已取消", (await Json(refused)).GetProperty("error").GetString());
+
+        service.Error = null;
+        var removed = await Json(await c.PostAsync("api/service/uninstall", null));
+        Assert.False(removed.GetProperty("installed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Without_service_support_the_page_says_so()
+    {
+        var c = await Client(null);
+        Assert.False((await Json(await c.GetAsync("api/service"))).GetProperty("supported").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsync("api/service/install", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Service_control_needs_the_token()
+    {
+        var c = await Client(null, new FakeService());
+        c.DefaultRequestHeaders.Remove(WebServer.HeaderName);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.PostAsync("api/service/install", null)).StatusCode);
+    }
+
+    private sealed class FakeService : IServiceControl
+    {
+        private bool _installed;
+
+        public string? Error { get; set; }
+
+        public ServiceState State() => new(true, _installed, _installed, _installed ? @"C:\Program Files\SystemResourceViewer\srv-collector.exe" : null, null, false);
+
+        public Task<string?> InstallAsync(CancellationToken ct)
+        {
+            _installed |= Error is null;
+            return Task.FromResult(Error);
+        }
+
+        public Task<string?> UninstallAsync(CancellationToken ct)
+        {
+            _installed &= Error is not null;
+            return Task.FromResult(Error);
+        }
+    }
+
     private sealed class FakeControl(bool isAdmin) : ICollectorControl
     {
+        public string Mode { get; init; } = "app";
+
         private bool _running;
 
         public int Starts { get; private set; }
@@ -111,7 +186,7 @@ public sealed class CollectorApiTests : IAsyncDisposable
 
         public string? RelaunchError { get; init; }
 
-        public CollectorStatus Status => CollectorStatus.Idle(isAdmin) with { Running = _running, Windows = _running ? 3 : 0 };
+        public CollectorStatus Status => CollectorStatus.Idle(isAdmin) with { Running = _running, Windows = _running ? 3 : 0, Mode = Mode };
 
         public Task<string?> StartAsync()
         {

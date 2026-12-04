@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 internal sealed record Options
 {

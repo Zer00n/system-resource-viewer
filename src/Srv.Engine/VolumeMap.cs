@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>Maps kernel volume device names (HarddiskVolume3) to drive letters (C:).</summary>
 /// <remarks>

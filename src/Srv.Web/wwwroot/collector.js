@@ -5,8 +5,10 @@
  * The "采集" switch in the header. The page opens in browse mode; collecting needs administrator
  * rights, and the program can restart itself elevated (Windows asks for consent).
  *
+ * In service mode the Windows service collects all the time and the switch is hidden.
+ *
  * @typedef {{running:boolean, isAdmin:boolean, canControl:boolean, startedUtc:string|null, windows:number,
- *   lastWindowEndUtc:string|null, sysmon:string|null, etwEventsLost:number, lastError:string|null}} Status
+ *   lastWindowEndUtc:string|null, sysmon:string|null, etwEventsLost:number, lastError:string|null, mode?:string}} Status
  */
 (() => {
   const el = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
@@ -50,13 +52,13 @@
     toggle.disabled = false;
     if (s.running) {
       const since = s.startedUtc ? new Date(s.startedUtc).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-      pill.textContent = `采集中 · ${since} 起 · ${s.windows} 个窗口`;
+      pill.textContent = `${s.mode === 'service' ? '服务采集中' : '采集中'} · ${since} 起 · ${s.windows} 个窗口`;
       pill.className = 'pill live';
       pill.title = s.sysmon === 'reading' ? 'Sysmon 已接入' : `Sysmon 未接入：${s.sysmon || ''}`;
       toggle.textContent = '停止采集';
       toggle.classList.remove('on');
     } else {
-      pill.textContent = s.canControl ? (s.isAdmin ? '浏览模式' : '浏览模式（非管理员）') : '只读';
+      pill.textContent = s.mode === 'service' ? '服务未在采集' : s.canControl ? (s.isAdmin ? '浏览模式' : '浏览模式（非管理员）') : '只读';
       pill.className = 'pill';
       pill.title = '';
       toggle.textContent = '开始采集';

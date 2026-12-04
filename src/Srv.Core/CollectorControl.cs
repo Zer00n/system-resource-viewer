@@ -1,4 +1,4 @@
-namespace Srv.Web;
+namespace Srv.Core;
 
 /// <summary>What the page shows about collection.</summary>
 /// <param name="Running">Collecting now.</param>
@@ -19,6 +19,9 @@ public sealed record CollectorStatus(
 {
     /// <summary>Processes in the collector's pid table.</summary>
     public int? ProcessesKnown { get; init; }
+
+    /// <summary>"app" when this program collects, "service" when the Windows service does.</summary>
+    public string Mode { get; init; } = "app";
 
     public static CollectorStatus Idle(bool isAdmin) =>
         new(false, isAdmin, true, null, 0, null, null, 0, null, null);

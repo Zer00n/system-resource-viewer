@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Collection engine: kernel ETW, Sysmon, inventory, signatures, resource sampling. Windows only at run
+       time; hosted by the app (and, later, by the service). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Srv.Engine</RootNamespace>
+    <!-- Allows building on non-Windows machines (CI, Linux dev boxes). -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="srv-collector" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.15" />
+    <PackageReference Include="System.Management" Version="10.0.15" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Srv.Core\Srv.Core.csproj" />
+    <ProjectReference Include="..\Srv.Storage\Srv.Storage.csproj" />
+    <ProjectReference Include="..\Srv.Ipc\Srv.Ipc.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using Srv.Core;
+using Srv.Engine;
 using Srv.Web;
 
 namespace Srv.Collector;
@@ -26,11 +28,12 @@ internal static class AppCommand
         Other commands:
           srv-collector collect [options]   Collect in this console without the page (see collect --help)
           srv-collector report [options]    Print away reports from the database (see report --help)
+          srv-collector service <command>   Service mode: install, uninstall, status (see service --help)
         """;
 
     public static async Task<int> RunAsync(string[] args)
     {
-        var dataDir = Options.DefaultDataDir();
+        string? dataDirArg = null;
         var port = WebOptions.DefaultPort;
         var collect = false;
         var browser = true;
@@ -43,7 +46,7 @@ internal static class AppCommand
             switch (a)
             {
                 case "--data-dir" when value is not null:
-                    dataDir = value;
+                    dataDirArg = value;
                     i++;
                     break;
                 case "--port" when number is > 0 and < 65536:
@@ -92,7 +95,15 @@ internal static class AppCommand
             quit.Cancel();
         };
 
+        // With the service installed, show what it collects unless another folder was asked for.
+        var dataDir = dataDirArg
+            ?? (OperatingSystem.IsWindows() && WindowsServiceManager.Query() is { Installed: true, DataDir: { } serviceDir } ? serviceDir : null)
+            ?? Options.DefaultDataDir();
+
         var host = new CollectorHost(Options.ForApp(dataDir), dataDir, port, quit);
+        await using var link = OperatingSystem.IsWindows() ? new ServiceLink(host, dataDir) : null;
+        link?.StartIdleReports();
+        ICollectorControl control = (ICollectorControl?)link ?? host;
         var token = Srv.Web.WebServer.LoadOrCreateToken(dataDir);
         var loginUrl = new WebOptions(dataDir, port, token).LoginUrl;
 
@@ -104,13 +115,14 @@ internal static class AppCommand
             dataDir,
             port,
             token,
-            Collector: host,
-            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null,
+            Collector: control,
+            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel, () => Srv.Web.WebServer.RecommendedSysmonConfig) : null,
             Inventory: OperatingSystem.IsWindows() ? new WindowsInventory() : null,
             InventoryEvery: TimeSpan.FromMinutes(30),
             Notifier: tray,
             Inspector: OperatingSystem.IsWindows() ? new WindowsProgramInspector() : null,
-            MonitorEvery: TimeSpan.FromMinutes(1));
+            MonitorEvery: TimeSpan.FromMinutes(1),
+            Service: link);
         await using var app = Srv.Web.WebServer.Build(options);
         try
         {
@@ -123,9 +135,11 @@ internal static class AppCommand
         }
 
         Console.WriteLine($"Page: {options.LoginUrl}");
-        Console.WriteLine(host.Status.IsAdmin
-            ? "Running as administrator: press 采集 on the page to start collecting."
-            : "Browse mode (not administrator). The page can restart the program as administrator to collect.");
+        Console.WriteLine(control.Status.Mode == "service"
+            ? "Service mode: the service collects all the time; this window only shows the data."
+            : host.Status.IsAdmin
+                ? "Running as administrator: press 采集 on the page to start collecting."
+                : "Browse mode (not administrator). The page can restart the program as administrator to collect.");
         Console.WriteLine(tray?.Available == true
             ? "Close this window, press Ctrl+C or use 退出 in the tray icon's menu to quit."
             : "Close this window or press Ctrl+C to quit.");
@@ -136,7 +150,7 @@ internal static class AppCommand
             OpenBrowser(options.LoginUrl);
         }
 
-        if (collect && host.Status.IsAdmin && await host.StartAsync() is { } error)
+        if (collect && host.Status.IsAdmin && await control.StartAsync() is { } error)
         {
             Console.Error.WriteLine(error);
         }

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Srv.Web;
+namespace Srv.Core;
 
 /// <summary>A Windows service whose name starts with "Sysmon".</summary>
 /// <param name="BuiltIn">Runs from System32: the Windows 11 built-in Sysmon. Otherwise the Sysinternals download.</param>
