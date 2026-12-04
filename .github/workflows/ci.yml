@@ -307,6 +307,9 @@ jobs:
           $db = Join-Path $env:RUNNER_TEMP "procdb"
           # A fresh runner account has no Run key yet; the watcher arms the keys that exist when it starts.
           New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Force | Out-Null
+          # The Task Scheduler's Operational log is off by default (events 106/140/141 need it); the task
+          # folder watcher covers machines where it stays off.
+          & wevtutil.exe sl "Microsoft-Windows-TaskScheduler/Operational" /e:true
           $proc = Start-Process $exe -ArgumentList "collect","--interval","5","--duration","35","--data-dir",$db -NoNewWindow -PassThru
           Start-Sleep -Seconds 10
           foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
