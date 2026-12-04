@@ -11,7 +11,16 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Tray icon and its notifications (balloon tips are shown as Windows notifications). -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <Version>0.0.0-dev</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Keep System.Threading.Timer etc. unambiguous: WinForms types are imported where used. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />

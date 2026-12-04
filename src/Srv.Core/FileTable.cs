@@ -88,6 +88,16 @@ public sealed class FileTable
         return _oldAccessors.TryGetValue(fileKey, out p) ? p : null;
     }
 
+    /// <summary>Forgets the older generation only (memory relief between rotations).</summary>
+    public void DropOld()
+    {
+        lock (_rotateGate)
+        {
+            _oldNames = new ConcurrentDictionary<ulong, string>();
+            _oldAccessors = new ConcurrentDictionary<ulong, ProcessRef>();
+        }
+    }
+
     /// <summary>Drops the older generation and starts a new one.</summary>
     public void Rotate()
     {

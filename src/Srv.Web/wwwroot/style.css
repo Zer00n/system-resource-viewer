@@ -65,7 +65,7 @@ button.on { background: var(--accent); border-color: var(--accent); color: #fff;
 .pill.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #fff; animation: blink 1.6s infinite; vertical-align: 1px; }
 @keyframes blink { 50% { opacity: 0.3; } }
 .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 20px; background: var(--away); border-bottom: 1px solid var(--line); }
-.banner[hidden] { display: none; }
+[hidden] { display: none !important; }
 .banner span { flex: 1 1 280px; }
 
 main {
@@ -156,7 +156,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 dialog h2 { margin-bottom: 4px; }
 dialog label { display: block; margin: 8px 0; color: var(--muted); font-size: 12.5px; }
 dialog label.check { display: flex; align-items: center; gap: 6px; }
-dialog input:not([type=checkbox]), dialog textarea {
+dialog input:not([type=checkbox]):not([type=radio]), dialog textarea {
   display: block;
   width: 100%;
   margin-top: 3px;
@@ -203,3 +203,50 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 @media (max-width: 600px) {
   #inv-card th:nth-child(4), #inv-card td:nth-child(4) { display: none; }
 }
+
+/* CPU, memory, GPU */
+.chart.small { height: 180px; margin-top: 8px; }
+#res-table .path, #prog-table .path { color: var(--muted); font-size: 12px; word-break: break-all; }
+#res-table td b, #prog-table td b { font-weight: 600; word-break: break-all; }
+@media (max-width: 600px) {
+  #res-table th:nth-child(3), #res-table td:nth-child(3), #res-table th:nth-child(7), #res-table td:nth-child(7) { display: none; }
+  #prog-table th:nth-child(4), #prog-table td:nth-child(4) { display: none; }
+}
+
+/* Program profiles and marks */
+#prog-search { width: 100%; margin: 4px 0 8px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.sig { font-size: 12px; }
+.sig.ok { color: #2e9d5b; }
+.sig.bad { color: #c24a3a; font-weight: 600; }
+.tag-suspicious { color: #fff; background: #c24a3a; border-color: #c24a3a; }
+.tag-unsigned { color: #c27c1a; border-color: #c27c1a; }
+.tag-new { color: #fff; background: var(--accent); border-color: var(--accent); }
+tr.suspicious td { background: rgba(194, 74, 58, 0.08); }
+tr.suspicious td:first-child { box-shadow: inset 3px 0 0 #c24a3a; }
+tr.known-row { display: none; }
+tbody.show-known tr.known-row { display: table-row; opacity: 0.75; }
+tr.known-toggle td { color: var(--muted); }
+tr.known-toggle a, .away a, #alert-card a { color: var(--accent); }
+button.mini { font-size: 12px; padding: 0 7px; }
+.marks { white-space: nowrap; display: inline-flex; gap: 4px; }
+
+/* Alerts and self-usage */
+.alerts { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+.alerts li { padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.alerts li.fresh { background: var(--away); }
+.alerts .when { color: var(--muted); font-size: 12px; }
+.alerts .sum { color: var(--muted); font-size: 12.5px; word-break: break-all; }
+.alerts .empty { color: var(--muted); }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; word-break: break-all; }
+.facts .path { color: var(--muted); font-size: 12px; }
+.facts .warn { color: #c27c1a; font-weight: 600; }
+.facts .bad { color: #c24a3a; font-weight: 600; }
+.warn-box { padding: 6px 10px; margin-bottom: 8px; border-radius: 6px; background: rgba(194, 124, 26, 0.12); color: #c27c1a; font-size: 13px; }
+.warn-box[hidden] { display: none; }
+#health-card details { margin-top: 8px; }
+#health-card details ol { margin: 4px 0; padding-left: 1.4em; font-size: 12.5px; }
+dialog h3 { font-size: 14px; margin: 14px 0 2px; }
+dialog select { display: block; width: 100%; margin-top: 3px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+dialog label.check input[type=date] { width: auto; display: inline-block; margin: 0 0 0 6px; }
