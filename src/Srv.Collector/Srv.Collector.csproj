@@ -33,6 +33,7 @@
     <ProjectReference Include="..\Srv.Storage\Srv.Storage.csproj" />
     <ProjectReference Include="..\Srv.Engine\Srv.Engine.csproj" />
     <ProjectReference Include="..\Srv.Web\Srv.Web.csproj" />
+    <ProjectReference Include="..\Srv.Mcp\Srv.Mcp.csproj" />
   </ItemGroup>
 
 </Project>

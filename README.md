@@ -153,7 +153,9 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 | `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、会话边界与会话重建（`Sessions`）、报告格式化、命令行解析（`CommandLines`，把自启动项和进程的命令行解析成真正运行的文件）、PE 文件解析与下载来源标记（`Pe`） |
 | `src/Srv.Engine` | Windows 采集引擎：ETW 会话、Sysmon 订阅与一键启用、服务标注、空闲检测、系统盘点、签名检查、资源采样、Windows 服务的安装与运行 |
 | `src/Srv.Collector` | 程序入口（`srv-collector.exe`）：打开网页、托盘图标、`collect` 和 `report` 命令 |
-| `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，服务和网页进程之间用它通信，以后 MCP 进程也走这里 |
+| `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，服务和网页进程、MCP 进程之间用它通信 |
+| `src/Srv.Mcp` | 给 AI agent 的只读 MCP 工具（`srv-collector mcp`） |
+| `agent/` | agent 分析指南、Claude Code skill、Claude Code 和 Antigravity 的接入配置示例 |
 | `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
 | `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
 | `tests/Srv.Core.Tests` | 单元测试和网页接口测试，Linux 和 Windows 上都能跑 |
@@ -308,6 +310,35 @@ ORDER BY mb DESC LIMIT 10;
 
 第一次打开要检查一遍签名，文件多时要一两分钟，结果在内存里按文件大小和修改时间缓存。白名单只能按签名证书指纹或文件 SHA-256 添加，不能按文件名，存在 `programs.db` 的 `whitelist` 表。界面不使用“病毒”等定性字样，只说明为什么被标记。
 
+## 给 AI agent 用（MCP）
+
+`srv-collector mcp` 是一个只读的 MCP 服务器，由 Claude Code、Antigravity 等 agent 以 stdio 方式启动，让 agent 直接查询这台电脑的会话、开机自启、进程、网络、文件来源、程序清单、持久化项和可疑项。它只以只读方式打开数据库（`Mode=ReadOnly` 加 `PRAGMA query_only=ON`），不改任何东西；装了服务时，最近 30 分钟的秒级数据经命名管道向服务读取。
+
+接入 Claude Code（装了服务时程序在 `C:\Program Files\SystemResourceViewer`，绿色版换成你放 exe 的位置）：
+
+```
+claude mcp add srv -- "C:\Program Files\SystemResourceViewer\srv-collector.exe" mcp
+```
+
+或者把 `agent/claude-code.mcp.json` 的内容放进项目的 `.mcp.json`。Antigravity 在 Agent 面板的“MCP Servers → Manage MCP Servers → View raw config”里加入 `agent/antigravity.mcp_config.json` 的内容。Claude Code 的 skill 在 `agent/skills/srv-analysis`，复制到 `%USERPROFILE%\.claude\skills\` 即可；agent 分析时遵循的约定见 `agent/ANALYSIS_GUIDE.md`。
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_sessions` | 会话边界：冷启动、快速启动、睡眠唤醒、异常关机，以及其中的登录 |
+| `boot_report` | 一次开机后自动运行了什么，标出新出现的项 |
+| `timeline` | 一段时间内发生了什么，默认按类型汇总，`raw=true` 看明细 |
+| `changes_since` | 新增 / 删除 / 变更的软件、服务、计划任务、启动项、Defender 排除项等 |
+| `list_apps`、`get_app` | 程序清单和单个应用：安装位置、安装时间及来源和可信度、关联的自启动项 |
+| `list_persistence` | 持久化点、真实目标和启用状态 |
+| `process_lineage`、`process_activity` | 进程祖先链和子进程树；进程的文件、注册表、网络、资源和 DLL 加载 |
+| `network_summary` | 网络与 DNS 汇总，含定时外连统计 |
+| `file_provenance` | 文件由谁写入、下载来源（MOTW）、哪些持久化项指向它 |
+| `resource_hotspots`、`get_recent_metrics` | 一段时间 / 最近几分钟占用最高的程序 |
+| `list_suspects`、`get_evidence_pack` | 可疑项和完整证据包 |
+| `query_sql` | 高级查询：只允许一条 SELECT，≤ 200 行，5 秒超时 |
+
+约定：任何工具单次最多返回 200 行，更多的用 `next_cursor` 翻页；时间参数要带时区；来自系统的文字（文件名、命令行、版本信息、注册表值、域名）都放在 `_untrusted` 结尾的字段里，工具说明告诉 agent 这些是数据不是指令。默认脱敏：命令行里的密码、令牌、Authorization 头等显示为 `***`；设置文件 `settings.json` 里 `mcp.redact` 可关闭脱敏，`mcp.hideUserName` 可把 `C:\Users\<用户名>` 换成占位符，命令行参数 `--no-redact`、`--hide-user` 临时覆盖。
+
 ## AI 解读
 
 网页上的“AI 解读”会把所选时段的汇总数据发给你配置的大模型，请它解释硬盘在忙什么、哪些后台活动值得注意、可以怎么调整。任何 OpenAI 兼容的接口都可以（OpenAI、DeepSeek、通义千问，或本机的 Ollama、LM Studio）。
@@ -371,4 +402,5 @@ ETW 只在文件被打开时报告文件名，所以采集器启动之前就已�
 ## 已知限制
 
 - 空闲检测只能看到运行采集器的这个会话。服务模式下改由托盘程序上报（下一阶段 M1）。
+- MCP 的 `get_recent_metrics` 经命名管道向服务读取内存里的秒级数据，只在服务模式下可用；绿色版在网页里采集时，请看网页上的“最近 30 分钟”。
 - GPU 需要 Windows 10 1709 以后的 WDDM 2.x 驱动提供性能计数器，没有时 GPU 一栏显示“—”。

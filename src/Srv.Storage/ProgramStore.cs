@@ -577,8 +577,31 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
                 Str(r, 19),
                 Str(r, 20)));
 
+    /// <summary>Open the file read-only (MCP server): no schema changes, no writes; a missing file reads as empty.</summary>
+    public bool ReadOnly { get; init; }
+
     private SqliteConnection Open()
     {
+        if (ReadOnly)
+        {
+            if (File.Exists(FilePath))
+            {
+                return ReadOnlyDb.Open(FilePath);
+            }
+
+            // Nothing recorded yet: an empty in-memory copy of the schema, so reads return nothing.
+            var empty = new SqliteConnection("Data Source=:memory:");
+            empty.Open();
+            using var ddl = empty.CreateCommand();
+            ddl.CommandText = Ddl;
+            ddl.ExecuteNonQuery();
+            Migrate(empty);
+            using var q = empty.CreateCommand();
+            q.CommandText = "PRAGMA query_only = ON;";
+            q.ExecuteNonQuery();
+            return empty;
+        }
+
         Directory.CreateDirectory(dataDir);
         var c = new SqliteConnection(new SqliteConnectionStringBuilder
         {

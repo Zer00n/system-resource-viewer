@@ -738,6 +738,16 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # M5: an agent's view. The MCP server over stdio, on the data the M4 simulation left: every tool
+      # answers, no answer holds more than 200 rows, writes are refused and no database changes.
+      - name: MCP server
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          python build/mcp-check.py $exe $db full
+          if ($LASTEXITCODE -ne 0) { throw "MCP check failed ($LASTEXITCODE)" }
+
       # What a user downloads from a release: one exe, nothing next to it.
       - name: Single-file exe
         shell: pwsh
@@ -822,6 +832,10 @@ jobs:
             }
             $db = Get-ChildItem $data -Filter "srv-*.db" | Select-Object -First 1
             if (-not $db) { throw "service wrote no daily database" }
+
+            # The MCP server (same exe) reads the service's ring buffer over the pipe.
+            python build/mcp-check.py $exe $data recent
+            if ($LASTEXITCODE -ne 0) { throw "MCP could not read the ring buffer from the service ($LASTEXITCODE)" }
 
             # Another program (this PowerShell) is told no on the pipe, even as administrator.
             $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "SystemResourceViewer.Service", [System.IO.Pipes.PipeDirection]::InOut)

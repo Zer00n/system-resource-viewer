@@ -8,6 +8,7 @@ ReportCommand.UseUtf8();
 // srv-collector collect ...    -> collect in the console (the M1 behaviour)
 // srv-collector report ...     -> away reports as text
 // srv-collector sigcheck ...   -> native signature check on files or folders (diagnostic, CI)
+// srv-collector mcp ...        -> read-only MCP server over stdio for AI agents
 var command = args.Length > 0 && !args[0].StartsWith('-') && args[0] != "/?" ? args[0] : null;
 var rest = command is null ? args : args[1..];
 switch (command)
@@ -28,6 +29,8 @@ switch (command)
         return await ServiceCommand.RunAsync(rest);
     case "sigcheck":
         return SigCheckCommand.Run(rest);
+    case "mcp":
+        return await McpCommand.RunAsync(rest);
     default:
         Console.Error.WriteLine($"error: unknown command '{command}'");
         Console.Error.WriteLine();

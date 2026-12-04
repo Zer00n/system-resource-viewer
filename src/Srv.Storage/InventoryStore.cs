@@ -469,9 +469,7 @@ public sealed class InventoryStore(string dataDir)
         if (!write)
         {
             // The page may only read (service mode): no schema statements, just open.
-            var r = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = FilePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            r.Open();
-            return r;
+            return ReadOnlyDb.Open(FilePath);
         }
 
         Directory.CreateDirectory(dataDir);

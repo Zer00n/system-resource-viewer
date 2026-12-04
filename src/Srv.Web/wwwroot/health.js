@@ -126,8 +126,10 @@
 
   // ---------- settings dialog ----------
 
-  /** @param {{health:HealthSettings, alerts:any}} s */
+  /** @param {{health:HealthSettings, alerts:any, mcp?:{redact:boolean, hideUserName:boolean}}} s */
   function fill(s) {
+    field('mcpRedact').checked = s.mcp ? s.mcp.redact !== false : true;
+    field('mcpHideUserName').checked = Boolean(s.mcp && s.mcp.hideUserName);
     field('autoCleanup').checked = s.health.autoCleanup;
     for (const k of ['maxMemoryMb', 'maxFileNames', 'maxDataDirMb', 'minRetainDays']) field(k).value = String(/** @type {any} */ (s.health)[k]);
     for (const k of ['enabled', 'newPrograms', 'newProgramsUnsignedOnly', 'systemChanges']) field(k).checked = Boolean(s.alerts[k]);
@@ -162,6 +164,7 @@
         systemChanges: field('systemChanges').checked,
         maxPerHour: num('maxPerHour'),
       },
+      mcp: { redact: field('mcpRedact').checked, hideUserName: field('mcpHideUserName').checked },
     };
     const r = await fetch('api/health/settings', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));

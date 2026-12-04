@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "srv": {
+      "type": "stdio",
+      "command": "C:\\Program Files\\SystemResourceViewer\\srv-collector.exe",
+      "args": ["mcp"]
+    }
+  }
+}

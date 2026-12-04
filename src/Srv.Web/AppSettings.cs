@@ -67,12 +67,24 @@ public sealed record AlertSettings
         : null;
 }
 
+/// <summary>What the MCP server (srv-collector mcp) hides from the agent (task book §8.1).</summary>
+public sealed record McpSettings
+{
+    /// <summary>Mask passwords, tokens and Authorization headers in command lines and other text.</summary>
+    public bool Redact { get; init; } = true;
+
+    /// <summary>Replace the user name in paths (C:\Users\name) with a placeholder.</summary>
+    public bool HideUserName { get; init; }
+}
+
 /// <summary>Settings edited on the page, kept in <c>&lt;data-dir&gt;\settings.json</c>.</summary>
 public sealed record AppSettings
 {
     public HealthSettings Health { get; init; } = new();
 
     public AlertSettings Alerts { get; init; } = new();
+
+    public McpSettings Mcp { get; init; } = new();
 
     public string? Validate() => (Health ?? new()).Validate() ?? (Alerts ?? new()).Validate();
 }
@@ -109,7 +121,7 @@ public sealed class AppSettingsStore(string dataDir)
                     var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json);
                     if (s is not null)
                     {
-                        _cached = s with { Health = s.Health ?? new(), Alerts = s.Alerts ?? new() };
+                        _cached = s with { Health = s.Health ?? new(), Alerts = s.Alerts ?? new(), Mcp = s.Mcp ?? new() };
                         return _cached;
                     }
                 }
