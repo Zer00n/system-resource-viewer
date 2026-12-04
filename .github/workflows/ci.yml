@@ -408,6 +408,9 @@ jobs:
             # change it or add files next to it; their own subfolder stays writable.
             $probe = As-TestUser @"
           `$r = @{}
+          # The single-file exe unpacks its native parts under TEMP; the inherited TEMP is the runner's.
+          New-Item -ItemType Directory -Force '$public\tmp' | Out-Null
+          `$env:TEMP = '$public\tmp'; `$env:TMP = '$public\tmp'
           `$out = & '$installDir\srv-collector.exe' report --data-dir '$data' --hours 1 --away-minutes 1 --json 2>&1 | Out-String
           `$r.reportExit = `$LASTEXITCODE
           `$r.reportHead = `$out.Substring(0, [Math]::Min(300, `$out.Length))
