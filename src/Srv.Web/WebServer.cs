@@ -27,6 +27,7 @@ namespace Srv.Web;
 /// <param name="Notifier">Shows Windows notifications for alerts; null logs alerts on the page only.</param>
 /// <param name="Inspector">Reads signatures and version info of program files; null leaves them empty.</param>
 /// <param name="MonitorEvery">How often the self-check, program profiles and alert rules run; null runs them only on request (tests).</param>
+/// <param name="Service">Installs and removes the Windows service; null where that is not possible.</param>
 public sealed record WebOptions(
     string DataDir,
     int Port,
@@ -39,7 +40,8 @@ public sealed record WebOptions(
     TimeSpan? InventoryEvery = null,
     INotifier? Notifier = null,
     IProgramInspector? Inspector = null,
-    TimeSpan? MonitorEvery = null)
+    TimeSpan? MonitorEvery = null,
+    IServiceControl? Service = null)
 {
     public const int DefaultPort = 5280;
 
@@ -164,6 +166,7 @@ public static class WebServer
 
         MapLlm(api.MapGroup("/llm"), llm);
         MapCollector(api.MapGroup("/collector"), options.Collector);
+        MapService(api.MapGroup("/service"), options.Service);
         MapSysmon(api.MapGroup("/sysmon"), options.Sysmon);
         MapResources(api.MapGroup("/resources"), reports);
         MapHealth(api.MapGroup("/health"), health, settings);
@@ -321,6 +324,35 @@ public static class WebServer
         });
     }
 
+    private static void MapService(RouteGroupBuilder g, IServiceControl? service)
+    {
+        g.MapGet("/", () => Results.Ok(service?.State() ?? ServiceState.Unsupported));
+
+        g.MapPost("/install", async (CancellationToken ct) =>
+        {
+            if (service is null)
+            {
+                return Results.Json(new { error = "这里不能安装服务。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return await service.InstallAsync(ct) is { } error
+                ? Results.Json(new { error }, statusCode: StatusCodes.Status409Conflict)
+                : Results.Ok(service.State());
+        });
+
+        g.MapPost("/uninstall", async (CancellationToken ct) =>
+        {
+            if (service is null)
+            {
+                return Results.Json(new { error = "这里不能卸载服务。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            return await service.UninstallAsync(ct) is { } error
+                ? Results.Json(new { error }, statusCode: StatusCodes.Status409Conflict)
+                : Results.Ok(service.State());
+        });
+    }
+
     private static void MapCollector(RouteGroupBuilder g, ICollectorControl? control)
     {
         g.MapGet("/", () => Results.Ok(control?.Status ?? CollectorStatus.ReadOnly));
@@ -330,6 +362,11 @@ public static class WebServer
             if (control is null)
             {
                 return Results.Json(new { error = "这个窗口只用来查看数据，不能采集。" }, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            if (control.Status.Mode == "service")
+            {
+                return Results.Json(new { error = "已安装为服务，由服务一直采集。要改回手动采集，请在设置里卸载服务。" }, statusCode: StatusCodes.Status409Conflict);
             }
 
             if (!control.Status.IsAdmin)

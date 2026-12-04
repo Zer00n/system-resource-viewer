@@ -20,11 +20,13 @@
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
     <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.15" />
     <PackageReference Include="System.Management" Version="10.0.15" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Srv.Core\Srv.Core.csproj" />
     <ProjectReference Include="..\Srv.Storage\Srv.Storage.csproj" />
+    <ProjectReference Include="..\Srv.Ipc\Srv.Ipc.csproj" />
   </ItemGroup>
 
 </Project>

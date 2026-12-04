@@ -9,10 +9,13 @@ namespace Srv.Engine;
 /// One collection run: kernel ETW, Sysmon and the database, from start until cancelled.
 /// Used by <c>srv-collector collect</c> (console) and by the app's "采集" button.
 /// </summary>
-internal sealed class CollectorSession(Options options, bool echoWindows)
+/// <param name="idle">Where the user's idle time comes from; default: this session's last input.</param>
+/// <param name="mode">Reported in <see cref="CollectorStatus.Mode"/>.</param>
+internal sealed class CollectorSession(Options options, bool echoWindows, Func<TimeSpan?>? idle = null, string mode = "app")
 {
+    private readonly Func<TimeSpan?> _idle = idle ?? IdleDetector.UserIdle;
     private readonly object _gate = new();
-    private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator());
+    private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator()) with { Mode = mode };
     private EtwDiskCollector? _etw;
 
     /// <summary>Shrinks the file-name table (see <see cref="EtwDiskCollector.Trim"/>). No-op when not running.</summary>
@@ -126,7 +129,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
                 var report = aggregator.Flush(labeler);
                 var resources = TrySample(sampler, tracker, processes, net, files);
                 var context = new ReportContext(
-                    IdleDetector.UserIdle(),
+                    _idle(),
                     sysmonWindow.Flush(),
                     SysmonAvailable: sysmon is not null,
                     etw.EventsLost)

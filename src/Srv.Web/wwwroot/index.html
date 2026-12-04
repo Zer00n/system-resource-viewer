@@ -326,6 +326,13 @@
   <dialog id="settings">
     <form id="settings-form" method="dialog">
       <h2>设置</h2>
+      <h3>运行方式</h3>
+      <p class="hint">默认是绿色程序：打开后点“开始采集”才采集，关掉就停。安装为服务后，开机就开始采集（不用登录、不用打开程序），这个页面只负责查看。程序会复制一份到 Program Files 再注册服务，卸载服务时删除这份副本，数据保留。安装和卸载都需要管理员同意。</p>
+      <p id="svc-state" class="hint">正在检查…</p>
+      <div class="btns">
+        <button type="button" id="svc-install" hidden>安装为服务</button>
+        <button type="button" id="svc-uninstall" class="ghost" hidden>卸载服务，回到绿色模式</button>
+      </div>
       <h3>自身占用上限</h3>
       <p class="hint">每分钟检查一次。超过上限时自动清理：丢弃较早的文件名缓存、整理内存；数据目录超过上限时从最早的一天开始删除，但最近几天始终保留。</p>
       <label class="check"><input name="autoCleanup" type="checkbox"> 超过上限时自动清理</label>
@@ -381,6 +388,7 @@
   <script src="app.js"></script>
   <script src="ai.js"></script>
   <script src="collector.js"></script>
+  <script src="service.js"></script>
   <script src="network.js"></script>
   <script src="inventory.js"></script>
   <script src="sysmon.js"></script>

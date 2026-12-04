@@ -29,7 +29,7 @@ Sysmon 和采集器本身也会读写文件，比如 Sysmon 每分钟会反复�
 
 ## 运行
 
-下载的 exe 直接双击即可（见“下载”）。从源码运行需要 Windows 11 和 [.NET 10 SDK](https://dotnet.microsoft.com/download)。这是一个绿色程序，不安装服务，也不写注册表，编译后直接运行即可：
+下载的 exe 直接双击即可（见“下载”）。从源码运行需要 Windows 11 和 [.NET 10 SDK](https://dotnet.microsoft.com/download)。默认是绿色程序，不安装服务，也不写注册表，编译后直接运行即可（想开机就采集，见下面的“服务模式”）：
 
 ```powershell
 dotnet build -c Release
@@ -86,6 +86,28 @@ dotnet build -c Release
 
 报告里的路径会把 `C:\Users\<用户名>` 换成 `%USERPROFILE%`，并且只保留到目录这一级，不会出现账户名和具体文件名。
 
+## 服务模式
+
+绿色模式只在程序开着、点了“开始采集”时采集。想从开机起一直采集（包括还没登录的时候），可以把采集装成 Windows 服务。网页“设置”里的“运行方式”可以安装和移除，Windows 会请求管理员同意；也可以在管理员终端里运行：
+
+```powershell
+srv-collector.exe service install [--data-dir <路径>]   # 安装并启动服务
+srv-collector.exe service status                       # 查看是否安装、是否在运行
+srv-collector.exe service uninstall                    # 停止并移除服务，数据保留
+```
+
+安装时会做这几件事：
+
+| 动作 | 原因 |
+| --- | --- |
+| 把程序复制到 `%ProgramFiles%\SystemResourceViewer` | 以 SYSTEM 身份运行的程序不能放在普通用户能改的目录里 |
+| 注册名为 `SystemResourceViewer` 的服务，LocalSystem、自动启动、失败后自动重启 | 开机即采集 |
+| 给安装它的用户加上数据目录的修改权限 | 网页仍由这个用户的程序提供，需要能读写同一个数据目录 |
+
+装好之后，双击 exe 打开的程序不再自己采集，而是通过本机命名管道 `\\.\pipe\SystemResourceViewer.Service` 读取服务的状态，并把用户的空闲时间报给服务（服务看不到用户会话的键盘鼠标）。服务不开任何网络端口，网页仍然只在 127.0.0.1 上由托盘程序提供。管道只允许 SYSTEM、管理员和本机登录的用户连接。服务运行时 `collect` 会拒绝启动，因为两边会抢同一个内核事件会话。
+
+服务的输出写在数据目录的 `service.log`。移除服务会删除 Program Files 里的副本，数据目录不动。
+
 ## 启用 Sysmon
 
 Windows 11 已经内置 Sysmon，但默认没有开启。打开网页后，“Sysmon”卡片会检测当前状态：
@@ -119,9 +141,9 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 | 路径 | 内容 |
 | --- | --- |
 | `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、报告格式化、命令行解析（`CommandLines`，把自启动项和进程的命令行解析成真正运行的文件）、PE 文件解析与下载来源标记（`Pe`） |
-| `src/Srv.Engine` | Windows 采集引擎：ETW 会话、Sysmon 订阅与一键启用、服务标注、空闲检测、系统盘点、签名检查、资源采样 |
+| `src/Srv.Engine` | Windows 采集引擎：ETW 会话、Sysmon 订阅与一键启用、服务标注、空闲检测、系统盘点、签名检查、资源采样、Windows 服务的安装与运行 |
 | `src/Srv.Collector` | 程序入口（`srv-collector.exe`）：打开网页、托盘图标、`collect` 和 `report` 命令 |
-| `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，供以后的服务、托盘和 MCP 进程互相调用 |
+| `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，服务和网页进程之间用它通信，以后 MCP 进程也走这里 |
 | `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
 | `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
 | `tests/Srv.Core.Tests` | 单元测试和网页接口测试，Linux 和 Windows 上都能跑 |

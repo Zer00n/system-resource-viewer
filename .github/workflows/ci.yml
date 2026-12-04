@@ -308,3 +308,63 @@ jobs:
           dotnet publish src/Srv.Collector -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:Version=0.0.1-ci -o publish
           if ($LASTEXITCODE -ne 0) { throw "publish failed" }
           ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "0.0.1-ci"
+
+      # Service mode with the single-file exe: install, collect as LocalSystem, the page talks to the
+      # service over the pipe, a second collector is refused, uninstall leaves no service and no copy.
+      - name: Service mode
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path publish/srv-collector.exe).Path
+          $data = Join-Path $env:RUNNER_TEMP "svc-data"
+          & $exe service install --data-dir $data
+          if ($LASTEXITCODE -ne 0) { throw "service install failed ($LASTEXITCODE)" }
+          $page = $null
+          try {
+            $svc = Get-CimInstance Win32_Service -Filter "Name='SystemResourceViewer'"
+            Write-Host "state=$($svc.State) account=$($svc.StartName) start=$($svc.StartMode) path=$($svc.PathName)"
+            if ($svc.State -ne "Running") { throw "service not running" }
+            if ($svc.StartName -ne "LocalSystem") { throw "service does not run as LocalSystem" }
+            if ($svc.StartMode -ne "Auto") { throw "service does not start automatically" }
+            $installDir = Join-Path $env:ProgramFiles "SystemResourceViewer"
+            if (-not $svc.PathName.StartsWith("`"$installDir\")) { throw "service does not run the Program Files copy" }
+
+            # The page detects the service and shows its data folder and status.
+            $page = Start-Process $exe -ArgumentList "--no-browser","--port","5299" -PassThru -NoNewWindow
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path "$data\web-token.txt") { $token = (Get-Content "$data\web-token.txt").Trim() }
+            }
+            if (-not $token) { throw "no web token in the service's data folder" }
+            $h = @{ "X-Srv-Token" = $token }
+            $status = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 2
+              try { $status = Invoke-RestMethod "http://127.0.0.1:5299/api/collector" -Headers $h } catch { continue }
+              if ($status.mode -eq "service" -and $status.windows -ge 2) { break }
+            }
+            Write-Host "page status: $($status | ConvertTo-Json -Compress)"
+            if ($status.mode -ne "service") { throw "page did not detect service mode" }
+            if (-not $status.running -or $status.windows -lt 2) { throw "service is not collecting" }
+            $svcState = Invoke-RestMethod "http://127.0.0.1:5299/api/service" -Headers $h
+            if (-not $svcState.installed -or -not $svcState.running) { throw "api/service: $($svcState | ConvertTo-Json -Compress)" }
+            try {
+              Invoke-RestMethod "http://127.0.0.1:5299/api/collector/start" -Method Post -Headers $h | Out-Null
+              throw "start was accepted in service mode"
+            } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
+              if ($_.Exception.Response.StatusCode.value__ -ne 409) { throw }
+            }
+            if (-not (Get-ChildItem $data -Filter "srv-*.db")) { throw "service wrote no daily database" }
+
+            & $exe collect --duration 3 --data-dir (Join-Path $env:RUNNER_TEMP "second")
+            if ($LASTEXITCODE -eq 0) { throw "a second collector was allowed while the service runs" }
+          } finally {
+            if ($page) { Stop-Process -Id $page.Id -Force -ErrorAction SilentlyContinue }
+            Get-Content "$data\service.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
+          }
+
+          & $exe service uninstall
+          if ($LASTEXITCODE -ne 0) { throw "service uninstall failed ($LASTEXITCODE)" }
+          if (Get-Service SystemResourceViewer -ErrorAction SilentlyContinue) { throw "service still registered" }
+          if (Test-Path (Join-Path $env:ProgramFiles "SystemResourceViewer")) { throw "Program Files copy left behind" }
+          if (-not (Test-Path $data)) { throw "data folder was removed" }
