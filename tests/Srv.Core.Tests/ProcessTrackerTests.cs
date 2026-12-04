@@ -108,4 +108,12 @@ public sealed class ProcessTrackerTests
     [InlineData(null, "x.exe", null)]
     public void Path_from_command_line_only_when_it_names_the_image(string? commandLine, string image, string? expected) =>
         Assert.Equal(expected, ProcessTracker.PathFromCommandLine(commandLine, image));
+
+    [Fact]
+    public void A_bare_name_in_the_kernel_path_field_does_not_hide_the_command_line_path()
+    {
+        var tracker = new ProcessTracker(Volumes);
+        var e = tracker.On(new ProcessLifecycle(true, T0, 50, 4, "cmd.exe", "cmd.exe", "\"C:\\Windows\\system32\\cmd.exe\" /c \"exit 7\"", 1, null))!;
+        Assert.Equal(@"C:\Windows\system32\cmd.exe", e.Image);
+    }
 }

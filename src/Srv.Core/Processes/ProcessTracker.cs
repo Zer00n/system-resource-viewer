@@ -48,7 +48,9 @@ public sealed class ProcessTracker(IReadOnlyDictionary<string, string> volumeDri
             if (e.Start)
             {
                 var key = ProcessKey.Of(e.ProcessId, e.TimeUtc);
-                var image = ToDosPath(e.KernelImage, volumeDrives) ?? PathFromCommandLine(e.CommandLine, e.ImageName) ?? e.ImageName;
+                // On some systems the kernel path field holds the bare file name too; only a path counts.
+                var kernel = ToDosPath(e.KernelImage, volumeDrives);
+                var image = (kernel?.Contains('\\') == true ? kernel : null) ?? PathFromCommandLine(e.CommandLine, e.ImageName) ?? kernel ?? e.ImageName;
                 long? parentKey = _running.TryGetValue(e.ParentProcessId, out var parent) && parent.StartUtc <= e.TimeUtc ? parent.Key : null;
                 _running[e.ProcessId] = (key, e.TimeUtc, image);
                 return new TrackedProcessEvent("start", e.TimeUtc, key, parentKey, e.ProcessId, e.ParentProcessId, image, e.CommandLine, e.SessionId, null);
