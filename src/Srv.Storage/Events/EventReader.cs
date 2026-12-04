@@ -27,11 +27,11 @@ public sealed class EventReader(string dataDir)
 
     public IReadOnlyList<DnsRow> Dns(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
         Query(fromUtc, toUtc, limit, """
-            SELECT d.bucket_ms, i.text, n.text, d.status, d.count
-            FROM dns_queries d LEFT JOIN strings i ON i.id = d.image_id JOIN strings n ON n.id = d.name_id
+            SELECT d.bucket_ms, i.text, n.text, d.status, d.count, a.text
+            FROM dns_queries d LEFT JOIN strings i ON i.id = d.image_id JOIN strings n ON n.id = d.name_id LEFT JOIN strings a ON a.id = d.answers_id
             WHERE d.bucket_ms >= $f AND d.bucket_ms < $t ORDER BY d.bucket_ms LIMIT $l;
             """,
-            r => new DnsRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4)));
+            r => new DnsRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), S(r, 5)));
 
     public IReadOnlyList<WatchEventRow> WatchEvents(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
         Query(fromUtc, toUtc, limit, """

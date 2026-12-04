@@ -64,18 +64,34 @@ public sealed partial class AwayReportBuilder
     private bool FromEvents(DateTime fromUtc, DateTime toUtc, Dictionary<(string, string), DestSum> dest)
     {
         var events = new Events.EventReader(dataDir);
-        // Buckets are 5 minutes (flows) and 1 hour (DNS): take those that start inside the range.
-        var flows = events.NetFlows(fromUtc, toUtc, 200_000);
-        var lookups = events.Dns(fromUtc, toUtc, 100_000);
+        // Buckets are 5 minutes (flows) and 1 hour (DNS) and are stamped with their start: take every bucket
+        // that overlaps the range, or a range of a few minutes would miss the hour its lookups are in.
+        var flows = events.NetFlows(fromUtc.AddMinutes(-5).AddTicks(1), toUtc, 200_000);
+        var lookups = events.Dns(fromUtc.AddHours(-1).AddTicks(1), toUtc, 100_000);
         if (flows.Count == 0 && lookups.Count == 0)
         {
             return false;
         }
 
+        // Name connections by the DNS answers seen for their address (the day before counts: names are cached).
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in events.Dns(fromUtc.AddDays(-1), toUtc, 200_000).Where(l => l.Answers is not null))
+        {
+            foreach (var ip in l.Answers!.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                names[ip] = l.Name;
+            }
+        }
+
+        foreach (var (ip, name) in SysmonAnswers(fromUtc.AddDays(-1), toUtc))
+        {
+            names.TryAdd(ip, name);
+        }
+
         foreach (var f in flows)
         {
             var path = f.Image ?? "System";
-            var d = Get(dest, WinFileName(path), path, f.RemoteAddress);
+            var d = Get(dest, WinFileName(path), path, names.GetValueOrDefault(f.RemoteAddress) ?? f.RemoteAddress);
             d.AddAddress(f.RemoteAddress);
             var n = Math.Max(1, f.Connections);
             d.Ports[f.RemotePort] = d.Ports.GetValueOrDefault(f.RemotePort) + n;
@@ -94,6 +110,32 @@ public sealed partial class AwayReportBuilder
         }
 
         return true;
+    }
+
+    /// <summary>IP → name from Sysmon DNS events (22) in the window databases, for naming ETW connections.</summary>
+    private IEnumerable<(string Ip, string Name)> SysmonAnswers(DateTime fromUtc, DateTime toUtc)
+    {
+        var windows = ReadWindows(fromUtc, toUtc).Where(w => w.EndUtc > fromUtc && w.EndUtc <= toUtc).ToList();
+        foreach (var group in windows.GroupBy(w => w.File))
+        {
+            using var c = Open(group.Key);
+            if (!HasTable(c, "dns_queries"))
+            {
+                continue;
+            }
+
+            var ids = string.Join(",", group.Select(w => w.Id.ToString(CultureInfo.InvariantCulture)));
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = $"SELECT DISTINCT query_name, addresses FROM dns_queries WHERE window_id IN ({ids}) AND addresses IS NOT NULL;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                foreach (var ip in r.GetString(1).Split(';', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    yield return (ip, r.GetString(0));
+                }
+            }
+        }
     }
 
     private bool FromSysmon(DateTime fromUtc, DateTime toUtc, Dictionary<(string, string), DestSum> dest)

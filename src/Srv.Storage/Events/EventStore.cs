@@ -162,8 +162,8 @@ public sealed class EventStore : IAsyncDisposable
                         Run(net, DayFile.Ms(n.BucketUtc), f.Id(n.Image), f.Id(n.RemoteAddress), n.RemotePort, n.Protocol, n.Outbound ? 1 : 0, n.Connections, n.BytesSent, n.BytesReceived);
                         break;
                     case DnsRow d:
-                        dns ??= f.Command("INSERT INTO dns_queries (bucket_ms, image_id, name_id, status, count) VALUES ($0, $1, $2, $3, $4);", tx);
-                        Run(dns, DayFile.Ms(d.BucketUtc), f.Id(d.Image), f.Id(d.Name), d.Status, d.Count);
+                        dns ??= f.Command("INSERT INTO dns_queries (bucket_ms, image_id, name_id, status, count, answers_id) VALUES ($0, $1, $2, $3, $4, $5);", tx);
+                        Run(dns, DayFile.Ms(d.BucketUtc), f.Id(d.Image), f.Id(d.Name), d.Status, d.Count, f.Id(d.Answers));
                         break;
                     case WatchEventRow w:
                         watch ??= f.Command("""

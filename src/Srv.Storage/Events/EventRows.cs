@@ -35,7 +35,8 @@ public sealed record NetFlowRow(
     long BytesReceived);
 
 /// <summary>DNS lookups of one name by one program in a 1-hour bucket.</summary>
-public sealed record DnsRow(DateTime BucketUtc, string? Image, string Name, int Status, int Count);
+/// <param name="Answers">IP addresses in the answers, separated by ';'.</param>
+public sealed record DnsRow(DateTime BucketUtc, string? Image, string Name, int Status, int Count, string? Answers = null);
 
 /// <summary>A change seen by the targeted file and registry watchers.</summary>
 public sealed record WatchEventRow(DateTime TimeUtc, string Area, string Operation, string Target, long? ProcessKey, string? Image, string? Detail);

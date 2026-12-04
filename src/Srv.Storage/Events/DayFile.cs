@@ -60,7 +60,8 @@ internal sealed class DayFile : IDisposable
             image_id   INTEGER,
             name_id    INTEGER NOT NULL,
             status     INTEGER NOT NULL,
-            count      INTEGER NOT NULL
+            count      INTEGER NOT NULL,
+            answers_id INTEGER
         );
         CREATE INDEX IF NOT EXISTS ix_dns_queries_time ON dns_queries (bucket_ms);
         CREATE INDEX IF NOT EXISTS ix_dns_queries_name ON dns_queries (name_id);

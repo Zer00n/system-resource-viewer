@@ -7,7 +7,8 @@ public sealed record NetEvent(DateTime TimeUtc, string? Image, string Protocol, 
 public sealed record FlowBucket(DateTime BucketUtc, string? Image, string RemoteAddress, int RemotePort, string Protocol, bool Outbound, int Connections, long Sent, long Received);
 
 /// <summary>DNS lookups of one name by one program in one bucket.</summary>
-public sealed record DnsBucket(DateTime BucketUtc, string? Image, string Name, int Status, int Count);
+/// <param name="Answers">IP addresses in the answers (at most 8), so connections to them can be named.</param>
+public sealed record DnsBucket(DateTime BucketUtc, string? Image, string Name, int Status, int Count, IReadOnlyList<string>? Answers = null);
 
 /// <summary>How regularly a program contacted one remote end: the basis of the beaconing rule.</summary>
 public sealed record BeaconStat(DateTime HourUtc, string? Image, string RemoteAddress, int RemotePort, int Connections, double IntervalMeanSeconds, double IntervalStdDevSeconds);
@@ -63,11 +64,11 @@ public sealed class FlowAggregator(TimeSpan bucket)
 public sealed class DnsAggregator(TimeSpan bucket)
 {
     private readonly object _gate = new();
-    private readonly Dictionary<(DateTime Bucket, string? Image, string Name, int Status), int> _open = [];
+    private readonly Dictionary<(DateTime Bucket, string? Image, string Name, int Status), (int Count, List<string> Answers)> _open = [];
 
     public static DnsAggregator OneHour() => new(TimeSpan.FromHours(1));
 
-    public void Add(DateTime timeUtc, string? image, string name, int status)
+    public void Add(DateTime timeUtc, string? image, string name, int status, IReadOnlyList<string>? answers = null)
     {
         var clean = name.Trim().TrimEnd('.').ToLowerInvariant();
         if (clean.Length == 0)
@@ -78,7 +79,20 @@ public sealed class DnsAggregator(TimeSpan bucket)
         lock (_gate)
         {
             var key = (FlowAggregator.Floor(timeUtc, bucket), image, clean, status);
-            _open[key] = _open.GetValueOrDefault(key) + 1;
+            if (!_open.TryGetValue(key, out var v))
+            {
+                v = (0, []);
+            }
+
+            foreach (var a in answers ?? [])
+            {
+                if (v.Answers.Count < 8 && !v.Answers.Contains(a))
+                {
+                    v.Answers.Add(a);
+                }
+            }
+
+            _open[key] = (v.Count + 1, v.Answers);
         }
     }
 
@@ -92,7 +106,7 @@ public sealed class DnsAggregator(TimeSpan bucket)
                 _open.Remove(kv.Key);
             }
 
-            return done.Select(kv => new DnsBucket(kv.Key.Bucket, kv.Key.Image, kv.Key.Name, kv.Key.Status, kv.Value)).OrderBy(d => d.BucketUtc).ToList();
+            return done.Select(kv => new DnsBucket(kv.Key.Bucket, kv.Key.Image, kv.Key.Name, kv.Key.Status, kv.Value.Count, kv.Value.Answers)).OrderBy(d => d.BucketUtc).ToList();
         }
     }
 }

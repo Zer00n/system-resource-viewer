@@ -8,7 +8,7 @@ namespace Srv.Engine;
 /// Microsoft-Windows-DNS-Client in its own real-time ETW session: event 3008 (query completed) in the
 /// process that asked, with the name and status. Feeds lookups to <c>found</c> on the ETW thread.
 /// </summary>
-internal sealed class DnsWatcher(ProcessInfoCache processes, Action<DateTime, string?, string, int> found) : IDisposable
+internal sealed class DnsWatcher(ProcessInfoCache processes, Action<DateTime, string?, string, int, IReadOnlyList<string>> found) : IDisposable
 {
     public const string SessionName = "SystemResourceViewer-Dns";
     public static readonly Guid Provider = new("1C95126E-7EEA-49A9-A3FE-A378B03DDB4D");
@@ -52,7 +52,8 @@ internal sealed class DnsWatcher(ProcessInfoCache processes, Action<DateTime, st
             long l => (int)l,
             _ => -1,
         };
-        found(e.TimeStamp.ToUniversalTime(), processes.Get(e.ProcessID, e.ProcessName).Path ?? e.ProcessName, name, status);
+        var answers = Srv.Core.SysmonNetwork.ParseQueryResults(e.PayloadByName("QueryResults") as string);
+        found(e.TimeStamp.ToUniversalTime(), processes.Get(e.ProcessID, e.ProcessName).Path ?? e.ProcessName, name, status, answers);
     }
 
     public void Dispose()

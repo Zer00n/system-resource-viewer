@@ -188,7 +188,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
 
             foreach (var d in lookups.TakeFinished(now, all))
             {
-                events.Add(new DnsRow(d.BucketUtc, d.Image, d.Name, d.Status, d.Count));
+                events.Add(new DnsRow(d.BucketUtc, d.Image, d.Name, d.Status, d.Count, d.Answers is { Count: > 0 } a ? string.Join(';', a) : null));
             }
 
             foreach (var b in beacons.TakeFinished(now, all))
