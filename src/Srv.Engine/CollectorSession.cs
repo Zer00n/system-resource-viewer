@@ -436,7 +436,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             etw.Dispose();
             if (etw.DllLoadsSeen > 0 || events is not null)
             {
-                Console.WriteLine($"DLL loads seen: {etw.DllLoadsSeen}, side-load candidates: {etw.SideLoadsFound}");
+                Console.WriteLine($"DLL loads seen: {etw.DllLoadsSeen}, side-load candidates: {etw.SideLoadsFound}; last from outside Windows: {etw.LastOutsideLoad ?? "none"}");
             }
 
             sysmon?.Dispose();
