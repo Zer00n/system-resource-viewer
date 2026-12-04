@@ -189,7 +189,8 @@ internal sealed partial class WindowsInventory : IInventorySource
                 dll = Str(p, "ServiceDll");
             }
 
-            var image = Str(k, "ImagePath");
+            // A driver without ImagePath is loaded from System32\drivers by its service name.
+            var image = Str(k, "ImagePath") ?? (isDriver ? $@"%SystemRoot%\System32\drivers\{name}.sys" : null);
             var startValue = Int(k, "Start");
             var start = startValue switch
             {

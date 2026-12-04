@@ -481,7 +481,8 @@ public static class AppClustering
         }
 
         var orphans = new List<OrphanItem>();
-        foreach (var i in persistence.Where(i => !InventoryKind.WithoutProgram.Contains(i.Kind)))
+        // An item with no command (a file-system driver loaded by name, say) has nothing left behind.
+        foreach (var i in persistence.Where(i => !InventoryKind.WithoutProgram.Contains(i.Kind) && !string.IsNullOrWhiteSpace(i.Path)))
         {
             var reason = i.Target is not { Length: > 3 } t || t[1] != ':' ? "unresolved"
                 : fileExists?.Invoke(t) == false ? "missing"

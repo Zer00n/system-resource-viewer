@@ -58,6 +58,7 @@ public sealed class AppClusteringTests
         {
             new InventoryItem(InventoryKind.Startup, "gone", "gone", @"C:\Old\gone.exe", null, null, null) { Target = @"C:\Old\gone.exe" },
             new InventoryItem(InventoryKind.Startup, "unres", "unres", "foo bar", null, null, null),
+            new InventoryItem(InventoryKind.Driver, "Null", "Null", null, null, null, null),
             new InventoryItem(InventoryKind.Task, @"\Com", "Com", "COM {x}", null, null, null) { Flags = "com_handler,unresolved" },
             new InventoryItem(InventoryKind.Startup, "tmp", "tmp", "x", null, null, null) { Target = @"C:\Users\a\AppData\Local\Temp\x.exe" },
             new InventoryItem(InventoryKind.Service, "ok", "ok", "x", null, null, null) { Target = @"C:\Program Files\Acme\acme.exe" },
