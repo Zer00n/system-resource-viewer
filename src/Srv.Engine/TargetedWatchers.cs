@@ -139,6 +139,9 @@ internal sealed partial class TargetedWatchers : IDisposable
         private Dictionary<string, string> _last = new(StringComparer.OrdinalIgnoreCase);
         private int _busy;
 
+        /// <summary>The key did not exist at the last look.</summary>
+        public bool Missing => _key is null;
+
         /// <summary>Takes the first reading and asks for a notification. A missing key is retried at the next full rescan.</summary>
         public void Arm()
         {
@@ -431,6 +434,14 @@ internal sealed partial class TargetedWatchers : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 PollLogs();
+
+                // A key that did not exist (no Run key yet for a new account) is looked for every poll, so a
+                // value written into a freshly created key is seen within seconds.
+                foreach (var w in _registry.Where(w => w.Missing))
+                {
+                    w.Rescan();
+                }
+
                 if (DateTime.UtcNow - lastFull >= FullRescanEvery)
                 {
                     lastFull = DateTime.UtcNow;
