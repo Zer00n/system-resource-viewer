@@ -29,7 +29,8 @@ const state = {
 };
 
 const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
-const css = (/** @type {string} */ name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// @ts-ignore set by ui.js
+const T = window.srvTheme;
 
 const seriesChart = echarts.init($('series'));
 const topChart = echarts.init($('top'));
@@ -81,6 +82,30 @@ async function api(path, params) {
 }
 
 let loadSeq = 0;
+/** @type {{points:SeriesPoint[], away:Report[]}|null} last loaded curve, kept to redraw on a theme change */
+let lastSeries = null;
+
+/** Fill one overview tile. @param {string} id @param {string} value HTML @param {string} [sub] */
+function kpi(id, value, sub) {
+  const tile = document.getElementById(id);
+  if (!tile) return;
+  /** @type {HTMLElement} */ (tile.querySelector('.kpi-value')).innerHTML = value;
+  /** @type {HTMLElement} */ (tile.querySelector('.kpi-sub')).textContent = sub || '';
+}
+// @ts-ignore used by resources.js
+window.srvKpi = kpi;
+
+/** "12.3 MB" as a big number with a small unit. @param {number} n */
+const bigBytes = (n) => {
+  const [v, u] = bytes(n).split(' ');
+  return `${v}<small>${u}</small>`;
+};
+
+/** @param {{report:Report}[]} away */
+function awayKpi(away) {
+  const ms = away.reduce((a, x) => a + Date.parse(x.report.endUtc) - Date.parse(x.report.startUtc), 0);
+  kpi('kpi-away', `${away.length}<small>次</small>`, away.length ? `共 ${duration(ms)}` : `空闲超过 ${state.awayMinutes} 分钟算离开`);
+}
 
 async function loadAll() {
   // A slower answer to an earlier click must not overwrite a newer one.
@@ -95,8 +120,10 @@ async function loadAll() {
     ]);
     if (seq !== loadSeq) return;
     state.range = { from, to };
-    drawSeries(series, away.map((/** @type {{report:Report}} */ a) => a.report));
+    lastSeries = { points: series, away: away.map((/** @type {{report:Report}} */ a) => a.report) };
+    drawSeries(lastSeries.points, lastSeries.away);
     drawAway(away);
+    awayKpi(away);
     await loadSummary(state.zoom ?? state.range);
     status(`已更新 ${hm(new Date())}`);
   } catch (e) {
@@ -114,6 +141,10 @@ async function loadSummary(r) {
     if (seq !== summarySeq) return;
     state.summary = summary;
     $('range-text').textContent = `${rangeText(r.from, r.to)}（${duration(r.to.getTime() - r.from.getTime())}）`;
+    const topWriter = summary.diskPrograms.slice().sort((/** @type {Program} */ a, /** @type {Program} */ b) => b.writeBytes - a.writeBytes)[0];
+    const topReader = summary.diskPrograms.slice().sort((/** @type {Program} */ a, /** @type {Program} */ b) => b.readBytes - a.readBytes)[0];
+    kpi('kpi-write', bigBytes(summary.disk.writeBytes), topWriter && topWriter.writeBytes > 0 ? `最多：${topWriter.processName}` : '所选时段');
+    kpi('kpi-read', bigBytes(summary.disk.readBytes), topReader && topReader.readBytes > 0 ? `最多：${topReader.processName}` : '所选时段');
     drawTop();
     drawStarts();
     // @ts-ignore set by network.js
@@ -133,7 +164,7 @@ async function loadSummary(r) {
 function status(text, bad) {
   const s = $('status');
   s.textContent = text;
-  s.style.color = bad ? '#d14343' : '';
+  s.classList.toggle('bad', Boolean(bad));
 }
 
 // ---------- charts ----------
@@ -157,52 +188,28 @@ function drawSeries(points, away) {
     prevEnd = t + p.seconds * 1000;
   }
 
-  const text = css('--text');
-  const muted = css('--muted');
-  const line = css('--line');
   seriesChart.setOption({
-    animation: false,
-    grid: { left: 52, right: 16, top: 28, bottom: 64 },
-    legend: { top: 0, right: 0, textStyle: { color: muted } },
-    tooltip: {
-      trigger: 'axis',
+    ...T.base(),
+    grid: { left: 44, right: 12, top: 34, bottom: 60 },
+    legend: T.legend({ data: ['读取', '写入'] }),
+    tooltip: T.tooltip({
       valueFormatter: (/** @type {number} */ v) => (v == null ? '-' : `${v.toFixed(2)} MB/s`),
-    },
-    xAxis: {
-      type: 'time',
-      min: state.range.from.getTime(),
-      max: state.range.to.getTime(),
-      axisLabel: { color: muted, hideOverlap: true },
-      axisLine: { lineStyle: { color: line } },
-    },
-    yAxis: {
-      type: 'value',
-      name: 'MB/s',
-      nameTextStyle: { color: muted },
-      axisLabel: { color: muted },
-      splitLine: { lineStyle: { color: line } },
-    },
-    dataZoom: [
-      { type: 'inside', filterMode: 'none' },
-      { type: 'slider', height: 22, bottom: 8, filterMode: 'none', textStyle: { color: muted }, borderColor: line },
-    ],
+    }),
+    xAxis: T.timeAxis(state.range),
+    yAxis: T.valueAxis({ name: 'MB/s', nameGap: 12, nameTextStyle: { color: T.color('--muted'), fontSize: 11, align: 'right' } }),
+    dataZoom: [{ type: 'inside', filterMode: 'none' }, T.zoomSlider()],
     series: [
-      {
-        name: '写入', type: 'line', data: write, showSymbol: false, connectNulls: false, sampling: 'lttb',
-        lineStyle: { width: 1.2, color: '#e07b39' }, itemStyle: { color: '#e07b39' }, areaStyle: { opacity: 0.25 },
+      T.line('写入', write, '--c-write', {
+        areaStyle: { color: T.color('--c-write'), opacity: 0.14 },
         markArea: {
           silent: true,
-          itemStyle: { color: css('--away') },
-          label: { color: muted, fontSize: 11 },
+          itemStyle: { color: T.color('--away') },
+          label: { color: T.color('--muted'), fontSize: 11 },
           data: away.map((a) => [{ name: '离开', xAxis: Date.parse(a.startUtc) }, { xAxis: Date.parse(a.endUtc) }]),
         },
-      },
-      {
-        name: '读取', type: 'line', data: read, showSymbol: false, connectNulls: false, sampling: 'lttb',
-        lineStyle: { width: 1.2, color: '#3b82c4' }, itemStyle: { color: '#3b82c4' }, areaStyle: { opacity: 0.2 },
-      },
+      }),
+      T.line('读取', read, '--c-read', { areaStyle: { color: T.color('--c-read'), opacity: 0.12 } }),
     ],
-    textStyle: { color: text },
   }, { replaceMerge: ['series'] });
 
   if (state.zoom) {
@@ -232,39 +239,34 @@ function drawTop() {
   const programs = (state.layer === 'disk' ? r.diskPrograms : r.filePrograms).slice().reverse();
   const layerTotal = state.layer === 'disk' ? r.disk.totalBytes : r.file.totalBytes;
   $('top-title').textContent = state.layer === 'disk' ? '谁在读写硬盘' : '谁在读写文件（含缓存命中）';
-  const muted = css('--muted');
-  const line = css('--line');
   // @ts-ignore set by programs.js
   const suspicious = (/** @type {Program} */ p) => window.srvProfile?.(p.processPath)?.mark === 'suspicious';
   const names = programs.map((p) => (suspicious(p) ? '[可疑] ' : '') + p.processName + (p.label ? ` [${p.label}]` : ''));
+  const surface = T.color('--surface');
   topChart.setOption({
-    animation: false,
-    grid: { left: 8, right: 24, top: 24, bottom: 8, containLabel: true },
-    legend: { top: 0, right: 0, textStyle: { color: muted } },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
+    ...T.base(),
+    grid: { left: 12, right: 32, top: 30, bottom: 4, containLabel: true },
+    legend: T.legend({ data: ['读取', '写入'] }),
+    tooltip: T.tooltip({
+      axisPointer: { type: 'shadow', shadowStyle: { color: T.color('--hover') } },
       formatter: (/** @type {any[]} */ items) => {
         const p = programs[items[0].dataIndex];
         const share = layerTotal > 0 ? ` · ${(100 * p.totalBytes / layerTotal).toFixed(0)}%` : '';
         return `<b>${esc(p.processName)}</b>${share}<br>读 ${bytes(p.readBytes)}，写 ${bytes(p.writeBytes)}`;
       },
-    },
-    xAxis: {
-      type: 'value',
-      splitNumber: 4,
-      axisLabel: { color: muted, hideOverlap: true, formatter: (/** @type {number} */ v) => bytes(v) },
-      splitLine: { lineStyle: { color: line } },
-    },
+    }),
+    xAxis: T.valueAxis({ splitNumber: 4, axisLabel: { color: T.color('--muted'), fontSize: 11, hideOverlap: true, formatter: (/** @type {number} */ v) => bytes(v) } }),
     yAxis: {
       type: 'category',
       data: names,
-      axisLabel: { color: css('--text'), width: 170, overflow: 'truncate' },
-      axisLine: { lineStyle: { color: line } },
+      axisLabel: { color: T.color('--text-2'), fontSize: 12, width: 170, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: T.color('--axis') } },
+      axisTick: { show: false },
     },
     series: [
-      { name: '写入', type: 'bar', stack: 'io', data: programs.map((p) => p.writeBytes), itemStyle: { color: '#e07b39' }, barMaxWidth: 18 },
-      { name: '读取', type: 'bar', stack: 'io', data: programs.map((p) => p.readBytes), itemStyle: { color: '#3b82c4' }, barMaxWidth: 18 },
+      // A 1px surface edge on each segment leaves a thin gap between write and read.
+      { name: '写入', type: 'bar', stack: 'io', data: programs.map((p) => p.writeBytes), itemStyle: { color: T.color('--c-write'), borderColor: surface, borderWidth: 1 }, barMaxWidth: 16 },
+      { name: '读取', type: 'bar', stack: 'io', data: programs.map((p) => p.readBytes), itemStyle: { color: T.color('--c-read'), borderColor: surface, borderWidth: 1, borderRadius: [0, 3, 3, 0] }, barMaxWidth: 16 },
     ],
   }, { replaceMerge: ['series', 'yAxis'] });
 
@@ -379,9 +381,7 @@ document.querySelectorAll('#ranges button').forEach((b) => b.addEventListener('c
   document.querySelectorAll('#ranges button').forEach((x) => x.classList.toggle('on', x === b));
   state.hours = Number(b.getAttribute('data-hours'));
   state.zoom = null;
-  fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
-
-loadAll();
+  loadAll();
 }));
 
 document.querySelectorAll('#layer button').forEach((b) => b.addEventListener('click', () => {
@@ -392,12 +392,14 @@ document.querySelectorAll('#layer button').forEach((b) => b.addEventListener('cl
 
 $('away-minutes').addEventListener('change', (e) => {
   const v = Number(/** @type {HTMLInputElement} */ (e.target).value);
-  if (v >= 1) { state.awayMinutes = v; fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
-
-loadAll(); }
+  if (v >= 1) { state.awayMinutes = v; loadAll(); }
 });
 
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => loadAll());
+// New colors: redraw the charts from what is already loaded.
+document.addEventListener('srv:theme', () => {
+  if (lastSeries) drawSeries(lastSeries.points, lastSeries.away);
+  drawTop();
+});
 
 // Refresh while looking at the whole range (every 10 s while collecting, else every 30 s);
 // a zoomed view stays put so it does not jump.
@@ -406,9 +408,7 @@ window.setInterval(() => {
   tick++;
   // @ts-ignore set by collector.js
   const live = Boolean(window.srvCollecting);
-  if ((live || tick % 3 === 0) && /** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
-
-loadAll();
+  if ((live || tick % 3 === 0) && /** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) loadAll();
 }, 10000);
 
 // Marks changed: redraw what shows them.
@@ -419,13 +419,10 @@ document.addEventListener('srv:programs', () => {
 
 /** Reload now (collector.js calls this when collection starts or stops). */
 // @ts-ignore
-window.srvReload = () => { if (!state.zoom) fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
-
-loadAll(); };
+window.srvReload = () => { if (!state.zoom) loadAll(); };
 
 /** The range the page is showing: the chart selection, else the whole loaded range. */
 window.srvSelectedRange = () => state.zoom ?? state.range;
 
 fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
-
 loadAll();

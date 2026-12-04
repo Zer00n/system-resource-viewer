@@ -172,7 +172,7 @@ public sealed class FeatureApiTests : IAsyncLifetime
     public void The_page_and_the_sysmon_config_are_embedded_for_single_file_builds()
     {
         var files = new ManifestEmbeddedFileProvider(typeof(WebServer).Assembly, "wwwroot");
-        foreach (var f in new[] { "index.html", "app.js", "resources.js", "programs.js", "health.js", "alerts.js", "export.js", "lib/echarts-5.6.0.min.js" })
+        foreach (var f in new[] { "index.html", "ui.js", "style.css", "app.js", "resources.js", "programs.js", "health.js", "alerts.js", "export.js", "lib/echarts-5.6.0.min.js" })
         {
             Assert.True(files.GetFileInfo(f).Exists, f);
         }
