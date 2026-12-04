@@ -246,6 +246,10 @@ jobs:
           }
 
           if (-not (Test-Path (Join-Path $db "sessions.db"))) { throw "the smoke run wrote no sessions.db" }
+          # New storage (M2-1): the backfilled processes also go into the day file, with strings stored once.
+          $day = Get-ChildItem $db -Filter "events-*.db" | Select-Object -First 1
+          if (-not $day -or $day.Length -lt 8192) { throw "the smoke run wrote no events-YYYY-MM-DD.db" }
+          Write-Host "day file: $($day.Name) $($day.Length) bytes"
           $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5297" -NoNewWindow -PassThru
           try {
             $token = $null

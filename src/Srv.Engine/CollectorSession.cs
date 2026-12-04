@@ -2,6 +2,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
 using Srv.Storage;
+using Srv.Storage.Events;
 
 namespace Srv.Engine;
 
@@ -91,13 +92,24 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             ? "Database: off (--no-db)"
             : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
 
+        // The day files of the new storage (events-YYYY-MM-DD.db) and their monthly roll-up.
+        await using var events = options.DataDir is null ? null : new EventStore(options.DataDir, options.EventRetainDays);
+        events?.Start();
+        var metrics = options.DataDir is null ? null : new MetricsStore(options.DataDir);
+
         // Session boundaries from the System log, and what was already running before collection began.
         var sessions = options.DataDir is null ? null : new SessionTracker(new SessionStore(options.DataDir), options.SysmonChannel);
         if (sessions is not null)
         {
-            var (events, pollError) = sessions.Poll();
-            var (backfilled, backfillError) = sessions.Backfill(DateTime.UtcNow);
-            Console.WriteLine($"Sessions: {events} new boot/sleep/sign-in events, {backfilled} processes backfilled");
+            var (newEvents, pollError) = sessions.Poll();
+            var (backfilled, backfillError, starts) = sessions.Backfill(DateTime.UtcNow);
+            foreach (var b in starts)
+            {
+                events?.Add(new ProcessEventRow(b.TimeUtc, "running", ProcessKey.Of(b.ProcessId, b.TimeUtc), null, b.ProcessId, null,
+                    b.ProcessPath ?? b.ProcessName, b.CommandLine, b.UserName, null, null, null, null, null, null, b.Source == "sysmon" ? "sysmon" : "backfill"));
+            }
+
+            Console.WriteLine($"Sessions: {newEvents} new boot/sleep/sign-in events, {backfilled} processes backfilled");
             foreach (var problem in new[] { pollError, backfillError }.OfType<string>())
             {
                 Console.Error.WriteLine(problem);
@@ -135,6 +147,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         TrySample(sampler, tracker, processes, net, files);
         var isWarmup = true;
         var windowsSincePoll = 0;
+        DateOnly? rolledOn = null;
         var awayThreshold = TimeSpan.FromMinutes(options.AwayMinutes);
         DateTime? awaySinceUtc = null;
         try
@@ -217,6 +230,20 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                     if (sessions.Poll().Error is { } pollError)
                     {
                         Console.Error.WriteLine(pollError);
+                    }
+
+                    // Once a day (the first poll after midnight), finished days go into the month file.
+                    if (metrics is not null && DateOnly.FromDateTime(DateTime.Now) != rolledOn)
+                    {
+                        rolledOn = DateOnly.FromDateTime(DateTime.Now);
+                        try
+                        {
+                            metrics.RollUpPending(DateTime.UtcNow);
+                        }
+                        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+                        {
+                            Console.Error.WriteLine("Monthly roll-up failed: " + e.Message);
+                        }
                     }
                 }
 

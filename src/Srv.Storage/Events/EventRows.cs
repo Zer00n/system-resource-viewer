@@ -1,0 +1,44 @@
+namespace Srv.Storage.Events;
+
+/// <summary>A process start, stop or backfill. Strings are stored once per day file and referenced by ID.</summary>
+/// <param name="Kind"><c>start</c>, <c>stop</c> or <c>running</c> (already running when collection began).</param>
+/// <param name="Source"><c>etw</c>, <c>backfill</c> (enumerated) or <c>sysmon</c>.</param>
+public sealed record ProcessEventRow(
+    DateTime TimeUtc,
+    string Kind,
+    long ProcessKey,
+    long? ParentKey,
+    int ProcessId,
+    int? ParentProcessId,
+    string? Image,
+    string? CommandLine,
+    string? User,
+    int? SessionId,
+    string? Integrity,
+    string? OriginalFileName,
+    string? Sha256,
+    string? Signer,
+    string? SignStatus,
+    string Source,
+    int? ExitCode = null);
+
+/// <summary>Connections of one program to one remote end in a 5-minute bucket.</summary>
+public sealed record NetFlowRow(
+    DateTime BucketUtc,
+    string? Image,
+    string RemoteAddress,
+    int RemotePort,
+    string Protocol,
+    bool Outbound,
+    int Connections,
+    long BytesSent,
+    long BytesReceived);
+
+/// <summary>DNS lookups of one name by one program in a 1-hour bucket.</summary>
+public sealed record DnsRow(DateTime BucketUtc, string? Image, string Name, int Status, int Count);
+
+/// <summary>A change seen by the targeted file and registry watchers.</summary>
+public sealed record WatchEventRow(DateTime TimeUtc, string Area, string Operation, string Target, long? ProcessKey, string? Image, string? Detail);
+
+/// <summary>One program's use of the machine in one minute (all its processes together).</summary>
+public sealed record MinuteMetricRow(DateTime MinuteUtc, string Image, double CpuAvg, double CpuMax, long MemoryMax, long ReadBytes, long WriteBytes);

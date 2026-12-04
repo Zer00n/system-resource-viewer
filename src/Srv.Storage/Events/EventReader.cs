@@ -1,0 +1,98 @@
+using Microsoft.Data.Sqlite;
+
+namespace Srv.Storage.Events;
+
+/// <summary>Reads the day files read-only, turning string IDs back into text. Missing days are skipped.</summary>
+public sealed class EventReader(string dataDir)
+{
+    public IReadOnlyList<ProcessEventRow> ProcessEvents(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT e.time_ms, e.kind, e.process_key, e.parent_key, e.pid, e.ppid, i.text, c.text, u.text, e.session_id, e.integrity,
+                   o.text, h.text, s.text, e.sign_status, e.source, e.exit_code
+            FROM process_events e
+            LEFT JOIN strings i ON i.id = e.image_id LEFT JOIN strings c ON c.id = e.command_id LEFT JOIN strings u ON u.id = e.user_id
+            LEFT JOIN strings o ON o.id = e.original_id LEFT JOIN strings h ON h.id = e.sha256_id LEFT JOIN strings s ON s.id = e.signer_id
+            WHERE e.time_ms >= $f AND e.time_ms < $t ORDER BY e.time_ms LIMIT $l;
+            """,
+            r => new ProcessEventRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetInt64(2), N<long>(r, 3), r.GetInt32(4), N<int>(r, 5),
+                S(r, 6), S(r, 7), S(r, 8), N<int>(r, 9), S(r, 10), S(r, 11), S(r, 12), S(r, 13), S(r, 14), r.GetString(15), N<int>(r, 16)));
+
+    public IReadOnlyList<NetFlowRow> NetFlows(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT n.bucket_ms, i.text, a.text, n.remote_port, n.protocol, n.outbound, n.connections, n.bytes_sent, n.bytes_recv
+            FROM net_flows n LEFT JOIN strings i ON i.id = n.image_id JOIN strings a ON a.id = n.remote_id
+            WHERE n.bucket_ms >= $f AND n.bucket_ms < $t ORDER BY n.bucket_ms LIMIT $l;
+            """,
+            r => new NetFlowRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetString(4), r.GetInt64(5) != 0, r.GetInt32(6), r.GetInt64(7), r.GetInt64(8)));
+
+    public IReadOnlyList<DnsRow> Dns(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT d.bucket_ms, i.text, n.text, d.status, d.count
+            FROM dns_queries d LEFT JOIN strings i ON i.id = d.image_id JOIN strings n ON n.id = d.name_id
+            WHERE d.bucket_ms >= $f AND d.bucket_ms < $t ORDER BY d.bucket_ms LIMIT $l;
+            """,
+            r => new DnsRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4)));
+
+    public IReadOnlyList<WatchEventRow> WatchEvents(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT w.time_ms, w.area, w.operation, t.text, w.process_key, i.text, d.text
+            FROM watch_events w JOIN strings t ON t.id = w.target_id LEFT JOIN strings i ON i.id = w.image_id LEFT JOIN strings d ON d.id = w.detail_id
+            WHERE w.time_ms >= $f AND w.time_ms < $t ORDER BY w.time_ms LIMIT $l;
+            """,
+            r => new WatchEventRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetString(2), r.GetString(3), N<long>(r, 4), S(r, 5), S(r, 6)));
+
+    public IReadOnlyList<MinuteMetricRow> MinuteMetrics(DateTime fromUtc, DateTime toUtc, int limit = 100_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT m.minute_ms, i.text, m.cpu_avg, m.cpu_max, m.memory_max, m.read_bytes, m.write_bytes
+            FROM minute_metrics m JOIN strings i ON i.id = m.image_id
+            WHERE m.minute_ms >= $f AND m.minute_ms < $t ORDER BY m.minute_ms LIMIT $l;
+            """,
+            r => new MinuteMetricRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetDouble(2), r.GetDouble(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6)));
+
+    private List<T> Query<T>(DateTime fromUtc, DateTime toUtc, int limit, string sql, Func<SqliteDataReader, T> map)
+    {
+        var result = new List<T>();
+        // A row's file is its local day; look one day either side so time-zone edges are covered.
+        var first = DateOnly.FromDateTime(fromUtc.ToLocalTime()).AddDays(-1);
+        var last = DateOnly.FromDateTime(toUtc.ToLocalTime()).AddDays(1);
+        foreach (var day in EventStore.DaysOnDisk(dataDir).Where(d => d >= first && d <= last))
+        {
+            if (result.Count >= limit)
+            {
+                break;
+            }
+
+            using var c = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(dataDir, DayFile.FileName(day)),
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ToString());
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$f", DayFile.Ms(fromUtc));
+            cmd.Parameters.AddWithValue("$t", DayFile.Ms(toUtc));
+            cmd.Parameters.AddWithValue("$l", limit - result.Count);
+            try
+            {
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    result.Add(map(r));
+                }
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode == 1)
+            {
+                // A file from before this table existed: nothing in it.
+            }
+        }
+
+        return result;
+    }
+
+    private static string? S(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+
+    private static T? N<T>(SqliteDataReader r, int i)
+        where T : struct => r.IsDBNull(i) ? null : r.GetFieldValue<T>(i);
+}
