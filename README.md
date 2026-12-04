@@ -118,7 +118,7 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 
 | 路径 | 内容 |
 | --- | --- |
-| `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、报告格式化 |
+| `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、报告格式化、命令行解析（`CommandLines`，把自启动项和进程的命令行解析成真正运行的文件） |
 | `src/Srv.Collector` | Windows 采集器：ETW 会话、Sysmon 订阅、服务标注、空闲检测 |
 | `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
 | `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
