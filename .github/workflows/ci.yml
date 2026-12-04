@@ -322,7 +322,8 @@ jobs:
 
           # A standard (non-administrator) user, registered as the service's user.
           $user = "srvtest"
-          $pw = "Srv-" + [guid]::NewGuid().ToString("N").Substring(0, 16) + "a1!"
+          # At most 14 characters: net user asks for confirmation on longer passwords.
+          $pw = "Sv-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + "a1!"
           net user $user $pw /add | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "could not create the test user" }
           $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", (ConvertTo-SecureString $pw -AsPlainText -Force))
