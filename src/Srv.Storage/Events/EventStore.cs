@@ -66,6 +66,8 @@ public sealed class EventStore : IAsyncDisposable
 
     public void Add(MinuteMetricRow row) => Enqueue(row);
 
+    public void Add(FileFactRow row) => Enqueue(row);
+
     private void Enqueue(object row)
     {
         int count;
@@ -134,7 +136,7 @@ public sealed class EventStore : IAsyncDisposable
 
     private static void Write(DayFile f, SqliteTransaction tx, IEnumerable<object> rows)
     {
-        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null;
+        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null, fact = null;
         try
         {
             foreach (var row in rows)
@@ -175,6 +177,13 @@ public sealed class EventStore : IAsyncDisposable
                             """, tx);
                         Run(metric, DayFile.Ms(m.MinuteUtc), f.Id(m.Image), m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes);
                         break;
+                    case FileFactRow ff:
+                        fact ??= f.Command("""
+                            INSERT OR REPLACE INTO file_facts (time_ms, path_id, size, modified_ms, sha256_id, original_id, signer_id, sign_status)
+                            VALUES ($0, $1, $2, $3, $4, $5, $6, $7);
+                            """, tx);
+                        Run(fact, DayFile.Ms(ff.TimeUtc), f.Id(ff.Path), ff.Size, DayFile.Ms(ff.ModifiedUtc), f.Id(ff.Sha256), f.Id(ff.OriginalFileName), f.Id(ff.Signer), ff.SignStatus);
+                        break;
                 }
             }
         }
@@ -185,6 +194,7 @@ public sealed class EventStore : IAsyncDisposable
             dns?.Dispose();
             watch?.Dispose();
             metric?.Dispose();
+            fact?.Dispose();
         }
     }
 
@@ -214,6 +224,7 @@ public sealed class EventStore : IAsyncDisposable
         DnsRow d => d.BucketUtc,
         WatchEventRow w => w.TimeUtc,
         MinuteMetricRow m => m.MinuteUtc,
+        FileFactRow ff => ff.TimeUtc,
         _ => throw new ArgumentException("unknown row", nameof(row)),
     }).ToLocalTime());
 

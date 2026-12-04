@@ -87,6 +87,18 @@ internal sealed class DayFile : IDisposable
             write_bytes  INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ix_minute_metrics_time ON minute_metrics (minute_ms);
+
+        CREATE TABLE IF NOT EXISTS file_facts (
+            time_ms       INTEGER NOT NULL,
+            path_id       INTEGER NOT NULL,
+            size          INTEGER NOT NULL,
+            modified_ms   INTEGER NOT NULL,
+            sha256_id     INTEGER,
+            original_id   INTEGER,
+            signer_id     INTEGER,
+            sign_status   TEXT,
+            PRIMARY KEY (path_id, size, modified_ms)
+        );
         """;
 
     private readonly SqliteConnection _c;

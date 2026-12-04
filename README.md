@@ -116,7 +116,7 @@ srv-collector.exe service uninstall                    # 停止并移除服务�
 
 每次开始采集时，程序还会补录在它之前就已经在运行的进程（路径、命令行、父进程、启动时间）；装了 Sysmon 的话，再从 Sysmon 日志里补上本次会话开始以来、采集开始之前启动过的进程。这样开机后到采集开始之间不是空白。
 
-目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），网页上的会话视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
+目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），进程事件用 `/api/events/processes?hours=1&image=cmd.exe`，网页上的视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
 
 ## 启用 Sysmon
 
@@ -171,7 +171,7 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 
 | 文件 | 内容 | 保留 |
 | --- | --- | --- |
-| `events-YYYY-MM-DD.db` | 按天的事件：进程事件（目前是开机补录的进程，后续加上实时的进程启动退出）、网络和 DNS 聚合、定点监听事件、分钟指标。路径、命令行、域名、用户名等字符串每个文件只存一次，表里存编号；进程用 `process_key`（PID 加启动时间的哈希）标识，不怕 PID 复用 | 14 天，过期整个文件删除 |
+| `events-YYYY-MM-DD.db` | 按天的事件：进程事件（每个进程的启动和退出，来自内核 ETW，只活不到一秒的进程也在；加上采集开始时补录的进程；程序文件的 SHA-256 和原始文件名在后台算好后记入 `file_facts`）、网络和 DNS 聚合、定点监听事件、分钟指标。路径、命令行、域名、用户名等字符串每个文件只存一次，表里存编号；进程用 `process_key`（PID 加启动时间的哈希）标识，不怕 PID 复用 | 14 天，过期整个文件删除 |
 | `metrics-YYYY-MM.db` | 每天把前一天的分钟指标按小时、按程序汇总进月库 | 90 天 |
 
 旧的 `srv-YYYY-MM-DD.db` 照常写，网页在 M2 后半段改读新库之前仍然读它。

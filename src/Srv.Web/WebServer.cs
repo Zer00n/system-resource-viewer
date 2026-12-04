@@ -162,6 +162,20 @@ public static class WebServer
         api.MapGet("/sessions", (HttpRequest r) =>
             Range(r, out var from, out var to, out var problem) ? Results.Ok(sessions.Read(from, to)) : problem);
 
+        // The new day files: process starts and stops with their keys (more kinds follow in M2).
+        var events = new Srv.Storage.Events.EventReader(options.DataDir);
+        api.MapGet("/events/processes", (HttpRequest r) =>
+        {
+            if (!Range(r, out var from, out var to, out var problem))
+            {
+                return problem;
+            }
+
+            var image = r.Query["image"].ToString();
+            var rows = events.ProcessEvents(from, to, Int(r, "limit", 2000, 1, 10_000));
+            return Results.Ok(image.Length == 0 ? rows : rows.Where(e => e.Image?.Contains(image, StringComparison.OrdinalIgnoreCase) == true).ToList());
+        });
+
         var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)

@@ -32,6 +32,9 @@ internal sealed class EtwDiskCollector : IDisposable
 
     private readonly NetCounter? _net;
 
+    /// <summary>Every process start and stop, on the ETW thread; handlers must be quick.</summary>
+    public event Action<Srv.Core.Processes.ProcessLifecycle>? ProcessLifecycle;
+
     public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files, NetCounter? net = null)
     {
         _aggregator = aggregator;
@@ -77,8 +80,18 @@ internal sealed class EtwDiskCollector : IDisposable
         _session.EnableKernelProvider(keywords);
 
         var kernel = _session.Source.Kernel;
-        kernel.ProcessStart += p => _processes.OnStart(p.ProcessID, p.ImageFileName);
-        kernel.ProcessStop += p => _processes.OnStop(p.ProcessID);
+        kernel.ProcessStart += p =>
+        {
+            _processes.OnStart(p.ProcessID, p.ImageFileName);
+            ProcessLifecycle?.Invoke(new Srv.Core.Processes.ProcessLifecycle(true, p.TimeStamp.ToUniversalTime(), p.ProcessID, p.ParentID,
+                p.KernelImageFileName, p.ImageFileName, p.CommandLine, p.SessionID, null));
+        };
+        kernel.ProcessStop += p =>
+        {
+            _processes.OnStop(p.ProcessID);
+            ProcessLifecycle?.Invoke(new Srv.Core.Processes.ProcessLifecycle(false, p.TimeStamp.ToUniversalTime(), p.ProcessID, p.ParentID,
+                p.KernelImageFileName, p.ImageFileName, null, p.SessionID, p.ExitStatus));
+        };
         kernel.FileIOName += e => _files.SetName(e.FileKey, e.FileName);
         kernel.FileIOFileCreate += e => _files.SetName(e.FileKey, e.FileName);
         kernel.FileIOFileRundown += e => _files.SetName(e.FileKey, e.FileName);

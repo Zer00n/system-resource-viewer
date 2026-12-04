@@ -1,6 +1,7 @@
 using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
+using Srv.Core.Processes;
 using Srv.Storage;
 using Srv.Storage.Events;
 
@@ -97,6 +98,24 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         events?.Start();
         var metrics = options.DataDir is null ? null : new MetricsStore(options.DataDir);
 
+        // Process runs get a key from (PID, start time) and are linked to their parent's run.
+        var lineage = new ProcessTracker(VolumeMap.Read());
+        using var facts = events is null ? null : new FileFacts(events.Add);
+        if (events is not null)
+        {
+            etw.ProcessLifecycle += e =>
+            {
+                if (lineage.On(e) is not { } t)
+                {
+                    return;
+                }
+
+                var f = t.Kind == "start" ? facts!.Get(t.Image) : null;
+                events.Add(new ProcessEventRow(t.TimeUtc, t.Kind, t.ProcessKey, t.ParentKey, t.ProcessId, t.ParentProcessId, t.Image, t.CommandLine,
+                    null, t.SessionId, null, f?.OriginalFileName, f?.Sha256, f?.Signer, f?.SignStatus, "etw", t.ExitCode));
+            };
+        }
+
         // Session boundaries from the System log, and what was already running before collection began.
         var sessions = options.DataDir is null ? null : new SessionTracker(new SessionStore(options.DataDir), options.SysmonChannel);
         if (sessions is not null)
@@ -105,6 +124,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             var (backfilled, backfillError, starts) = sessions.Backfill(DateTime.UtcNow);
             foreach (var b in starts)
             {
+                lineage.Seed(b.ProcessId, b.TimeUtc, b.ProcessPath);
                 events?.Add(new ProcessEventRow(b.TimeUtc, "running", ProcessKey.Of(b.ProcessId, b.TimeUtc), null, b.ProcessId, null,
                     b.ProcessPath ?? b.ProcessName, b.CommandLine, b.UserName, null, null, null, null, null, null, b.Source == "sysmon" ? "sysmon" : "backfill"));
             }

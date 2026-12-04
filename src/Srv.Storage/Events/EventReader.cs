@@ -49,6 +49,15 @@ public sealed class EventReader(string dataDir)
             """,
             r => new MinuteMetricRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetDouble(2), r.GetDouble(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6)));
 
+    public IReadOnlyList<FileFactRow> FileFacts(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT f.time_ms, p.text, f.size, f.modified_ms, h.text, o.text, s.text, f.sign_status
+            FROM file_facts f JOIN strings p ON p.id = f.path_id LEFT JOIN strings h ON h.id = f.sha256_id
+            LEFT JOIN strings o ON o.id = f.original_id LEFT JOIN strings s ON s.id = f.signer_id
+            WHERE f.time_ms >= $f AND f.time_ms < $t ORDER BY f.time_ms LIMIT $l;
+            """,
+            r => new FileFactRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetInt64(2), DayFile.Utc(r.GetInt64(3)), S(r, 4), S(r, 5), S(r, 6), S(r, 7)));
+
     private List<T> Query<T>(DateTime fromUtc, DateTime toUtc, int limit, string sql, Func<SqliteDataReader, T> map)
     {
         var result = new List<T>();

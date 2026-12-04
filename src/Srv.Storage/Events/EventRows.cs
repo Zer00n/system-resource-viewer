@@ -42,3 +42,6 @@ public sealed record WatchEventRow(DateTime TimeUtc, string Area, string Operati
 
 /// <summary>One program's use of the machine in one minute (all its processes together).</summary>
 public sealed record MinuteMetricRow(DateTime MinuteUtc, string Image, double CpuAvg, double CpuMax, long MemoryMax, long ReadBytes, long WriteBytes);
+
+/// <summary>What a program file is: computed once per (path, size, modified time) in the background, stored when known.</summary>
+public sealed record FileFactRow(DateTime TimeUtc, string Path, long Size, DateTime ModifiedUtc, string? Sha256, string? OriginalFileName, string? Signer, string? SignStatus);

@@ -276,6 +276,52 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # Process events (M2-2): a process that lives well under a second is still recorded from ETW,
+      # with its start and stop under the same process key, its parent linked, its exit code, and
+      # (shortly after) the SHA-256 of its program file.
+      - name: Process events
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "procdb"
+          $proc = Start-Process $exe -ArgumentList "collect","--interval","5","--duration","25","--data-dir",$db -NoNewWindow -PassThru
+          Start-Sleep -Seconds 10
+          foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
+          Start-Sleep -Seconds 2
+          foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
+          $proc.WaitForExit()
+          if ($proc.ExitCode -ne 0) { throw "collector exited with $($proc.ExitCode)" }
+
+          $page = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5296" -NoNewWindow -PassThru
+          try {
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Milliseconds 500
+              $file = Join-Path $db "web-token.txt"
+              if (Test-Path $file) { $token = (Get-Content $file -Raw).Trim() }
+            }
+            $rows = $null
+            for ($i = 0; $i -lt 20 -and $null -eq $rows; $i++) {
+              try { $rows = Invoke-RestMethod "http://127.0.0.1:5296/api/events/processes?hours=1&image=cmd.exe" -Headers @{ "X-Srv-Token" = $token } } catch { Start-Sleep -Milliseconds 500 }
+            }
+            $starts = @($rows | Where-Object { $_.kind -eq "start" -and $_.commandLine -like "*exit 7*" })
+            $stops = @($rows | Where-Object { $_.kind -eq "stop" -and $_.exitCode -eq 7 })
+            Write-Host "cmd.exe events: $($starts.Count) starts, $($stops.Count) stops; first: $($starts[0] | ConvertTo-Json -Compress)"
+            if ($starts.Count -lt 6) { throw "short-lived processes were missed: $($starts.Count) of 6 starts" }
+            if ($stops.Count -lt 6) { throw "stops with exit code 7 were missed: $($stops.Count) of 6" }
+            foreach ($s in $starts) {
+              if (-not ($stops | Where-Object processKey -eq $s.processKey)) { throw "no stop with the start's process key $($s.processKey)" }
+            }
+            if (-not ($starts | Where-Object { $_.parentKey })) { throw "no start was linked to its parent (pwsh)" }
+            if (-not ($starts | Where-Object { $_.image -like "?:\Windows\System32\cmd.exe" })) { throw "image is not a drive path: $($starts[0].image)" }
+            $all = Invoke-RestMethod "http://127.0.0.1:5296/api/events/processes?hours=1&limit=10000" -Headers @{ "X-Srv-Token" = $token }
+            $hashed = @($all | Where-Object { $_.sha256 })
+            Write-Host "process events: $($all.Count), with SHA-256: $($hashed.Count)"
+            if ($hashed.Count -lt 1) { throw "no program file was hashed" }
+          } finally {
+            Stop-Process -Id $page.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Sysmon one-click enable, network view, system changes
         shell: pwsh
         run: |
