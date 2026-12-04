@@ -671,9 +671,10 @@ jobs:
             & powershell.exe -NoProfile -EncodedCommand $enc
             & cmd.exe /c "echo certutil -urlcache -f http://127.0.0.1/none none > nul"
             Resolve-DnsName "qxkzvbwrtplmndh.com" -ErrorAction SilentlyContinue | Out-Null
-            try { $null = Invoke-WebRequest "https://8.8.4.4/" -UseBasicParsing -TimeoutSec 10 } catch { }   # never looked up by name
+            # No redirects: 8.8.4.4 sends to dns.google and 1.1.1.1 to one.one.one.one, whose lookups return these very addresses.
+            try { $null = Invoke-WebRequest "https://8.8.4.4/" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 10 } catch { }   # never looked up by name
             for ($i = 0; $i -lt 7; $i++) {
-              try { $null = Invoke-WebRequest "https://1.1.1.1/" -UseBasicParsing -TimeoutSec 5 } catch { }
+              try { $null = Invoke-WebRequest "https://1.1.1.1/" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 5 } catch { }
               Start-Sleep -Seconds 10
             }
             $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
