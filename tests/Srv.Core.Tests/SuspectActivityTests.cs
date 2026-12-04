@@ -76,7 +76,7 @@ public class SuspectActivityTests
         var app = @"C:\Users\bob\AppData\Local\x\x.exe";
         var all = Score(new ActivityInput([],
             [new(app, "203.0.113.7", 443, 3), new(app, "192.168.1.1", 80, 1), new(app, "93.184.216.34", 443, 2)],
-            [new(app, "example.com", ["93.184.216.34"]), new(app, "qxkzvbwrtplmnd.com", []), new(app, "www.microsoft.com", [])],
+            [new(app, "example.com", ["93.184.216.34"]), new(app, "203.0.113.7", ["203.0.113.7"]), new(app, "qxkzvbwrtplmnd.com", []), new(app, "www.microsoft.com", [])],
             [new(Now, app, "203.0.113.7", 443, 12, 60, 1.5), new(Now, app, "198.51.100.1", 443, 12, 60, 30)],
             []));
         var s = Assert.Single(all);

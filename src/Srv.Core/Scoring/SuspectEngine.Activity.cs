@@ -128,7 +128,8 @@ public static partial class SuspectEngine
                 new Evidence("beacon.interval", $"{b.Connections} 次，平均 {b.MeanSeconds:0} 秒，偏差 {b.StdDevSeconds:0.0} 秒（{b.HourUtc:yyyy-MM-dd HH}:00 UTC）"));
         }
 
-        var resolved = a.Dns.SelectMany(d => d.Answers).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A "lookup" of an IP literal (some clients pass the address through the resolver) is not a name.
+        var resolved = a.Dns.Where(d => !IPAddress.TryParse(d.Name, out _)).SelectMany(d => d.Answers).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var g in a.Flows.Where(f => f.Image is { Length: > 3 } && IsPublic(f.Remote) && !resolved.Contains(f.Remote)).GroupBy(f => f.Image!, StringComparer.OrdinalIgnoreCase))
         {
             var ips = g.Select(f => $"{f.Remote}:{f.Port}").Distinct().ToList();
