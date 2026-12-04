@@ -398,6 +398,12 @@ public static class InventoryTargets
         }
 
         var first = command.Split(" ; ")[0];
+
+        // Winlogon Userinit is a comma-separated list ("C:\Windows\system32\userinit.exe,"): the first program.
+        if (item.Kind == InventoryKind.Winlogon)
+        {
+            first = first.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? first;
+        }
         if (first.StartsWith("COM ", StringComparison.Ordinal))
         {
             // "COM {clsid} = server": the reader looked up the class's InprocServer32 / LocalServer32.

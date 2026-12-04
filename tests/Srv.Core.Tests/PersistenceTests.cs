@@ -102,6 +102,9 @@ public sealed class PersistenceTests : IDisposable
         var missing = new InventoryItem(InventoryKind.Startup, "k", "k", "nothere.exe /x", null, null, null);
         Assert.Contains("unresolved", InventoryTargets.Annotate(missing, Ctx()).Flags!.Split(','));
 
+        var userinit = new InventoryItem(InventoryKind.Winlogon, @"HKLM\Winlogon\Userinit", "Userinit", @"C:\Windows\System32\svchost.exe, C:\x\y.exe,", null, null, null);
+        Assert.Equal(@"C:\Windows\System32\svchost.exe", InventoryTargets.Annotate(userinit, Ctx()).Target);
+
         var excl = new InventoryItem(InventoryKind.DefenderExclusion, "Paths|C:\\Temp", @"C:\Temp", @"C:\Temp", null, null, null);
         Assert.Same(excl, InventoryTargets.Annotate(excl, Ctx()));
     }
