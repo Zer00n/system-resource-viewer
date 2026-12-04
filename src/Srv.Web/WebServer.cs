@@ -287,7 +287,7 @@ public static class WebServer
 
         g.MapPut("/settings", (AppSettings s) =>
         {
-            s = s with { Health = s.Health ?? new(), Alerts = s.Alerts ?? new() };
+            s = s with { Health = s.Health ?? new(), Alerts = s.Alerts ?? new(), Mcp = s.Mcp ?? new() };
             if (s.Validate() is { } error)
             {
                 return Results.BadRequest(new { error });

@@ -51,6 +51,9 @@ public sealed class SuspectService(
 
     public SuspectReport? Last => _last;
 
+    /// <summary>What the last run scored (files, persistence, activity), for evidence packs.</summary>
+    public ScoringInput? LastInput { get; private set; }
+
     /// <summary>Starts a run unless one is running; returns the running task.</summary>
     public Task Refresh()
     {
@@ -73,6 +76,7 @@ public sealed class SuspectService(
         {
             var input = await BuildInputAsync(ct);
             var report = new SuspectReport(_clock(), SuspectEngine.Score(input), input.Files.Count);
+            LastInput = input;
             _last = report;
             _error = null;
             return report;
@@ -215,7 +219,11 @@ public sealed class SuspectService(
         {
             ct.ThrowIfCancellationRequested();
             var facts = await inspector!.InspectAsync(chunk.Select(c => c.Path).ToList(), ct);
-            programs.SaveFacts(facts);
+            if (!programs.ReadOnly)
+            {
+                programs.SaveFacts(facts);
+            }
+
             var byPath = facts.ToDictionary(f => f.Path, StringComparer.OrdinalIgnoreCase);
             foreach (var (path, size, modified) in chunk)
             {

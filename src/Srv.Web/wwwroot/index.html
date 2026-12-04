@@ -413,6 +413,10 @@
       <label class="check"><input name="newProgramsUnsignedOnly" type="checkbox"> 只提醒没有有效签名的新程序</label>
       <label>学习期（小时）：第一次打开后的这段时间里出现的程序都当作原有的，不提醒<input name="learningHours" type="number" min="0" max="720" required></label>
       <label class="check"><input name="systemChanges" type="checkbox"> 新增启动项、服务、驱动、计划任务、软件时提醒</label>
+      <h3>AI agent（MCP）</h3>
+      <p class="hint">Claude Code 等 agent 通过 <code>srv-collector mcp</code> 只读查询这台电脑的记录。下次 agent 启动它时生效。</p>
+      <label class="check"><input name="mcpRedact" type="checkbox"> 遮住命令行里的密码、令牌和 Authorization 头</label>
+      <label class="check"><input name="mcpHideUserName" type="checkbox"> 把路径里的用户名换成 &lt;user&gt;</label>
       <p id="settings-status" class="hint"></p>
       <div class="actions">
         <button type="button" id="settings-close" class="ghost">关闭</button>

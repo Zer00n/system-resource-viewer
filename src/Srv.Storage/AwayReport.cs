@@ -349,17 +349,7 @@ public sealed partial class AwayReportBuilder(string dataDir)
         return result.OrderBy(w => w.StartUtc).ToList();
     }
 
-    private static SqliteConnection Open(string path)
-    {
-        var c = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false,
-        }.ToString());
-        c.Open();
-        return c;
-    }
+    private static SqliteConnection Open(string path) => ReadOnlyDb.Open(path);
 
     private static string Iso(DateTime utc) =>
         utc.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);

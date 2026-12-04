@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "srv": {
+      "command": "C:\\Program Files\\SystemResourceViewer\\srv-collector.exe",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -229,11 +229,12 @@ public sealed class SessionStore(string dataDir)
 
     private SqliteConnection Open(bool write)
     {
-        if (write)
+        if (!write)
         {
-            Directory.CreateDirectory(dataDir);
+            return ReadOnlyDb.Open(FilePath);
         }
 
+        Directory.CreateDirectory(dataDir);
         var c = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = FilePath,

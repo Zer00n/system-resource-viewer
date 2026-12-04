@@ -4,6 +4,7 @@
     <Project Path="src/Srv.Core/Srv.Core.csproj" />
     <Project Path="src/Srv.Engine/Srv.Engine.csproj" />
     <Project Path="src/Srv.Ipc/Srv.Ipc.csproj" />
+    <Project Path="src/Srv.Mcp/Srv.Mcp.csproj" />
     <Project Path="src/Srv.Storage/Srv.Storage.csproj" />
     <Project Path="src/Srv.Web/Srv.Web.csproj" />
   </Folder>

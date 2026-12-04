@@ -9,6 +9,26 @@ public sealed record MarkOfTheWeb(int? ZoneId, string? HostUrl, string? Referrer
 {
     public const string StreamName = "Zone.Identifier";
 
+    /// <summary>Reads the file's Zone.Identifier stream (Windows, NTFS). Null when there is none or it cannot be read.</summary>
+    public static MarkOfTheWeb? TryRead(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            var stream = path + ":" + StreamName;
+            var info = new FileInfo(stream);
+            return info.Exists && info.Length <= 64 * 1024 ? Parse(File.ReadAllText(stream)) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Downloaded from the internet or a restricted zone.</summary>
     public bool FromInternet => ZoneId is 3 or 4;
 

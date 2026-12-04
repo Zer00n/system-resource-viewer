@@ -29,6 +29,7 @@ internal static class AppCommand
           srv-collector collect [options]   Collect in this console without the page (see collect --help)
           srv-collector report [options]    Print away reports from the database (see report --help)
           srv-collector service <command>   Service mode: install, uninstall, status (see service --help)
+          srv-collector mcp [options]       Read-only MCP server for AI agents over stdio (see mcp --help)
         """;
 
     public static async Task<int> RunAsync(string[] args)
