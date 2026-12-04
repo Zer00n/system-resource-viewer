@@ -91,7 +91,7 @@ public sealed class AppSettingsStore(string dataDir)
     private readonly object _gate = new();
     private AppSettings? _cached;
 
-    private string FilePath => Path.Combine(dataDir, FileName);
+    private string FilePath => Path.Combine(DataLayout.UserDir(dataDir), FileName);
 
     public AppSettings Load()
     {

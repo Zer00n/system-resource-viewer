@@ -14,13 +14,16 @@ internal static class ServiceCommand
         srv-collector service - service mode: collect from boot on, before anyone signs in.
 
         Usage:
-          srv-collector service install [--data-dir <path>]   Install and start the service (administrator)
+          srv-collector service install [--data-dir <path>] [--user <account or SID>]
+                                                              Install and start the service (administrator)
           srv-collector service uninstall                     Stop and remove the service; data stays (administrator)
           srv-collector service status                        Show whether it is installed and running
           srv-collector service --console [--data-dir <path>] Run the service's work in this console (for testing)
 
         Installing copies the program to %ProgramFiles%\SystemResourceViewer, because a program that runs
-        as SYSTEM must not be in a folder ordinary users can change. The page offers the same in 设置.
+        as SYSTEM must not be in a folder ordinary users can change. Afterwards only the service may
+        change the data folder; the registered user (--user, default: whoever runs the command) may read
+        it and keeps the page's own files in its "user" subfolder. The page offers the same in 设置.
         """;
 
     public static async Task<int> RunAsync(string[] args)
@@ -34,6 +37,7 @@ internal static class ServiceCommand
         var sub = args.Length > 0 && !args[0].StartsWith('-') ? args[0] : null;
         var rest = sub is null ? args : args[1..];
         string? dataDir = null;
+        string? userArg = null;
         var console = false;
         for (var i = 0; i < rest.Length; i++)
         {
@@ -41,6 +45,9 @@ internal static class ServiceCommand
             {
                 case "--data-dir" when i + 1 < rest.Length:
                     dataDir = rest[++i];
+                    break;
+                case "--user" when i + 1 < rest.Length:
+                    userArg = rest[++i];
                     break;
                 case "--console":
                     console = true;
@@ -63,7 +70,7 @@ internal static class ServiceCommand
                 RunUnderServiceManager(dataDir ?? Options.DefaultDataDir());
                 return 0;
             case "install":
-                return Install(dataDir ?? Options.DefaultDataDir());
+                return Install(dataDir ?? Options.DefaultDataDir(), userArg);
             case "uninstall":
                 return Uninstall();
             case "status":
@@ -79,7 +86,7 @@ internal static class ServiceCommand
         }
     }
 
-    private static int Install(string dataDir)
+    private static int Install(string dataDir, string? userArg)
     {
         if (!CollectorSession.IsAdministrator())
         {
@@ -87,10 +94,20 @@ internal static class ServiceCommand
             return 5;
         }
 
+        SecurityIdentifier? user;
         try
         {
-            using var me = WindowsIdentity.GetCurrent();
-            WindowsServiceManager.Install(Path.GetFullPath(dataDir), me.User);
+            user = ResolveUser(userArg);
+        }
+        catch (Exception e) when (e is ArgumentException or IdentityNotMappedException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine($"error: unknown user '{userArg}': {e.Message}");
+            return 2;
+        }
+
+        try
+        {
+            WindowsServiceManager.Install(Path.GetFullPath(dataDir), user);
             Console.WriteLine($"Service installed and running. Data: {Path.GetFullPath(dataDir)}");
             return 0;
         }
@@ -99,6 +116,20 @@ internal static class ServiceCommand
             Console.Error.WriteLine($"Installing the service failed: {e.Message}");
             return 1;
         }
+    }
+
+    /// <summary>An account name or SID that maps to a real account; null → the current user.</summary>
+    private static SecurityIdentifier? ResolveUser(string? arg)
+    {
+        if (arg is null)
+        {
+            using var me = WindowsIdentity.GetCurrent();
+            return me.User;
+        }
+
+        var sid = arg.StartsWith("S-", StringComparison.OrdinalIgnoreCase) ? new SecurityIdentifier(arg) : (SecurityIdentifier)new NTAccount(arg).Translate(typeof(SecurityIdentifier));
+        _ = sid.Translate(typeof(NTAccount)); // throws for a SID with no account
+        return sid;
     }
 
     private static int Uninstall()

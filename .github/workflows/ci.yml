@@ -221,6 +221,57 @@ jobs:
 
       # The runner is a throwaway VM with the built-in Sysmon feature off: exercise the real
       # one-click enable, then check that network events reach the page.
+      # Session boundaries: print the runner's real boot / sleep / sign-in events with their fields (for
+      # docs/verified-sources.md), then check the smoke run stored them and rebuilt the current session,
+      # and backfilled the processes that were running before it started.
+      - name: Session boundaries
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          $filter = @(
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-General"; Id = 12, 13 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-Boot"; Id = 27 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-Power"; Id = 41, 42, 506, 507 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Power-Troubleshooter"; Id = 1 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Winlogon"; Id = 7001, 7002 })
+          foreach ($f in $filter) {
+            $e = Get-WinEvent -FilterHashtable $f -MaxEvents 2 -ErrorAction SilentlyContinue
+            foreach ($x in $e) {
+              $xml = [xml]$x.ToXml()
+              $data = ($xml.Event.EventData.Data | ForEach-Object { "$($_.Name)=$($_.'#text')" }) -join "; "
+              Write-Host "$($x.ProviderName) $($x.Id) $($x.TimeCreated.ToUniversalTime().ToString('o')) record=$($x.RecordId): $data"
+            }
+            if (-not $e) { Write-Host "$($f.ProviderName) $($f.Id -join '/'): none on this runner" }
+          }
+
+          if (-not (Test-Path (Join-Path $db "sessions.db"))) { throw "the smoke run wrote no sessions.db" }
+          $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5297" -NoNewWindow -PassThru
+          try {
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Milliseconds 500
+              $file = Join-Path $db "web-token.txt"
+              if (Test-Path $file) { $token = (Get-Content $file -Raw).Trim() }
+            }
+            $r = $null
+            for ($i = 0; $i -lt 20 -and -not $r; $i++) {
+              try { $r = Invoke-RestMethod "http://127.0.0.1:5297/api/sessions?hours=744" -Headers @{ "X-Srv-Token" = $token } } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $r) { throw "api/sessions did not answer" }
+            Write-Host "sessions: $($r.sessions | ConvertTo-Json -Compress -Depth 3)"
+            Write-Host "logons: $($r.logons.Count), backfilled: $($r.backfilled.Count) ($(($r.backfilled | Group-Object source | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))"
+            if ($r.sessions.Count -lt 1) { throw "no session rebuilt from the System log" }
+            $current = $r.sessions[-1]
+            if ($current.endKind -ne "open") { throw "the current session is not open: $($current | ConvertTo-Json -Compress)" }
+            if ($current.startKind -notin "cold", "fast", "boot", "hibernate", "sleep", "standby") { throw "the current session has no known start: $($current.startKind)" }
+            $running = @($r.backfilled | Where-Object source -eq "running")
+            if ($running.Count -lt 10) { throw "expected the processes running before collection to be backfilled" }
+            if (-not ($running | Where-Object { $_.processName -eq "svchost.exe" })) { throw "svchost.exe was not backfilled" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Sysmon one-click enable, network view, system changes
         shell: pwsh
         run: |
@@ -309,14 +360,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "publish failed" }
           ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "0.0.1-ci"
 
-      # Service mode with the single-file exe: install, collect as LocalSystem, the page talks to the
-      # service over the pipe, a second collector is refused, uninstall leaves no service and no copy.
+      # Service mode with the single-file exe: install for a standard user, collect as LocalSystem, the
+      # page talks to the service over the pipe, other programs are refused on the pipe, the registered
+      # user can read the data but not change it, a second collector is refused, and uninstalling
+      # leaves no service and no copy and gives the user write access back.
       - name: Service mode
         shell: pwsh
         run: |
           $exe = (Resolve-Path publish/srv-collector.exe).Path
           $data = Join-Path $env:RUNNER_TEMP "svc-data"
-          & $exe service install --data-dir $data
+          $installDir = Join-Path $env:ProgramFiles "SystemResourceViewer"
+
+          # A standard (non-administrator) user, registered as the service's user.
+          $user = "srvtest"
+          # At most 14 characters: net user asks for confirmation on longer passwords.
+          $pw = "Sv-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + "a1!"
+          net user $user $pw /add | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "could not create the test user" }
+          $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$user", (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $sid = (New-Object System.Security.Principal.NTAccount($user)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+          $public = "C:\Users\Public\srv-ci"
+          New-Item -ItemType Directory -Force $public | Out-Null
+          icacls $public /grant "*S-1-1-0:(OI)(CI)M" | Out-Null
+
+          # Runs a script as the test user; returns what it wrote as JSON.
+          function As-TestUser([string] $script) {
+            $file = Join-Path $public "probe.ps1"
+            $out = Join-Path $public "probe.json"
+            Remove-Item $out -ErrorAction SilentlyContinue
+            Set-Content $file $script
+            $p = Start-Process powershell.exe -Credential $cred -LoadUserProfile -WorkingDirectory $public -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",$file -Wait -PassThru -WindowStyle Hidden
+            if (-not (Test-Path $out)) { throw "the test user's script wrote nothing (exit $($p.ExitCode))" }
+            Get-Content $out -Raw | ConvertFrom-Json
+          }
+
+          & $exe service install --data-dir $data --user $sid
           if ($LASTEXITCODE -ne 0) { throw "service install failed ($LASTEXITCODE)" }
           $page = $null
           try {
@@ -325,17 +403,18 @@ jobs:
             if ($svc.State -ne "Running") { throw "service not running" }
             if ($svc.StartName -ne "LocalSystem") { throw "service does not run as LocalSystem" }
             if ($svc.StartMode -ne "Auto") { throw "service does not start automatically" }
-            $installDir = Join-Path $env:ProgramFiles "SystemResourceViewer"
             if (-not $svc.PathName.StartsWith("`"$installDir\")) { throw "service does not run the Program Files copy" }
+            icacls $data
 
-            # The page detects the service and shows its data folder and status.
+            # The page detects the service and shows its data folder and status. Its own files are in user\.
             $page = Start-Process $exe -ArgumentList "--no-browser","--port","5299" -PassThru -NoNewWindow
             $token = $null
             for ($i = 0; $i -lt 30 -and -not $token; $i++) {
               Start-Sleep -Seconds 1
-              if (Test-Path "$data\web-token.txt") { $token = (Get-Content "$data\web-token.txt").Trim() }
+              if (Test-Path "$data\user\web-token.txt") { $token = (Get-Content "$data\user\web-token.txt").Trim() }
             }
-            if (-not $token) { throw "no web token in the service's data folder" }
+            if (-not $token) { throw "no web token in the data folder's user subfolder" }
+            if (Test-Path "$data\web-token.txt") { throw "the page wrote its token to the top of the data folder" }
             $h = @{ "X-Srv-Token" = $token }
             $status = $null
             for ($i = 0; $i -lt 60; $i++) {
@@ -345,6 +424,7 @@ jobs:
             }
             Write-Host "page status: $($status | ConvertTo-Json -Compress)"
             if ($status.mode -ne "service") { throw "page did not detect service mode" }
+            if ($status.lastError -match "连不上") { throw "the page could not talk to the service: $($status.lastError)" }
             if (-not $status.running -or $status.windows -lt 2) { throw "service is not collecting" }
             $svcState = Invoke-RestMethod "http://127.0.0.1:5299/api/service" -Headers $h
             if (-not $svcState.installed -or -not $svcState.running) { throw "api/service: $($svcState | ConvertTo-Json -Compress)" }
@@ -354,7 +434,47 @@ jobs:
             } catch [Microsoft.PowerShell.Commands.HttpResponseException] {
               if ($_.Exception.Response.StatusCode.value__ -ne 409) { throw }
             }
-            if (-not (Get-ChildItem $data -Filter "srv-*.db")) { throw "service wrote no daily database" }
+            $db = Get-ChildItem $data -Filter "srv-*.db" | Select-Object -First 1
+            if (-not $db) { throw "service wrote no daily database" }
+
+            # Another program (this PowerShell) is told no on the pipe, even as administrator.
+            $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "SystemResourceViewer.Service", [System.IO.Pipes.PipeDirection]::InOut)
+            $pipe.Connect(5000)
+            $body = [Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"status"}')
+            $pipe.Write([BitConverter]::GetBytes([int]$body.Length), 0, 4)
+            $pipe.Write($body, 0, $body.Length)
+            $pipe.Flush()
+            function Read-Exactly($stream, [int] $n) {
+              $buf = New-Object byte[] $n; $got = 0
+              while ($got -lt $n) { $r = $stream.Read($buf, $got, $n - $got); if ($r -le 0) { throw "pipe closed after $got bytes" }; $got += $r }
+              return ,$buf
+            }
+            $len = [BitConverter]::ToInt32((Read-Exactly $pipe 4), 0)
+            $answer = [Text.Encoding]::UTF8.GetString((Read-Exactly $pipe $len)) | ConvertFrom-Json
+            $pipe.Dispose()
+            Write-Host "pipe answer to PowerShell: $($answer | ConvertTo-Json -Compress)"
+            if ($answer.ok -or $answer.error -notmatch "不是同一个版本") { throw "the pipe served a program other than srv-collector" }
+
+            # The registered user reads the live (WAL) database with a read-only connection, but cannot
+            # change it or add files next to it; their own subfolder stays writable.
+            $probe = As-TestUser @"
+          `$r = @{}
+          # The single-file exe unpacks its native parts under TEMP; the inherited TEMP is the runner's.
+          New-Item -ItemType Directory -Force '$public\tmp' | Out-Null
+          `$env:TEMP = '$public\tmp'; `$env:TMP = '$public\tmp'
+          `$out = & '$installDir\srv-collector.exe' report --data-dir '$data' --hours 1 --away-minutes 1 --json 2>&1 | Out-String
+          `$r.reportExit = `$LASTEXITCODE
+          `$r.reportHead = `$out.Substring(0, [Math]::Min(300, `$out.Length))
+          try { [IO.File]::Open('$($db.FullName)', 'Open', 'ReadWrite', 'ReadWrite').Dispose(); `$r.dbWritable = `$true } catch { `$r.dbWritable = `$false }
+          try { Set-Content '$data\planted.db' 'x' -ErrorAction Stop; `$r.topWritable = `$true } catch { `$r.topWritable = `$false }
+          try { Set-Content '$data\user\probe.txt' 'x' -ErrorAction Stop; `$r.userWritable = `$true } catch { `$r.userWritable = `$false }
+          `$r | ConvertTo-Json | Set-Content '$public\probe.json'
+          "@
+            Write-Host "registered user: $($probe | ConvertTo-Json -Compress)"
+            if ($probe.reportExit -ne 0) { throw "the registered user could not read the database: $($probe.reportHead)" }
+            if ($probe.dbWritable) { throw "the registered user can write the service's database" }
+            if ($probe.topWritable) { throw "the registered user can add files to the data folder" }
+            if (-not $probe.userWritable) { throw "the registered user cannot write their own subfolder" }
 
             & $exe collect --duration 3 --data-dir (Join-Path $env:RUNNER_TEMP "second")
             if ($LASTEXITCODE -eq 0) { throw "a second collector was allowed while the service runs" }
@@ -366,5 +486,14 @@ jobs:
           & $exe service uninstall
           if ($LASTEXITCODE -ne 0) { throw "service uninstall failed ($LASTEXITCODE)" }
           if (Get-Service SystemResourceViewer -ErrorAction SilentlyContinue) { throw "service still registered" }
-          if (Test-Path (Join-Path $env:ProgramFiles "SystemResourceViewer")) { throw "Program Files copy left behind" }
+          if (Test-Path $installDir) { throw "Program Files copy left behind" }
           if (-not (Test-Path $data)) { throw "data folder was removed" }
+
+          # Portable again: the user may write the whole folder.
+          $after = As-TestUser @"
+          `$r = @{}
+          try { Set-Content '$data\portable.txt' 'x' -ErrorAction Stop; `$r.topWritable = `$true } catch { `$r.topWritable = `$false }
+          `$r | ConvertTo-Json | Set-Content '$public\probe.json'
+          "@
+          if (-not $after.topWritable) { throw "after uninstalling, the user still cannot write the data folder" }
+          net user $user /delete | Out-Null

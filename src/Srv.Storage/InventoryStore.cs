@@ -59,7 +59,7 @@ public sealed class InventoryStore(string dataDir)
 
     private readonly object _gate = new();
 
-    private string FilePath => Path.Combine(dataDir, FileName);
+    private string FilePath => Path.Combine(DataLayout.UserDir(dataDir), FileName);
 
     /// <summary>Compares the snapshot with the stored state, logs the differences and stores the new state.</summary>
     public InventoryScanResult Record(InventorySnapshot snapshot)

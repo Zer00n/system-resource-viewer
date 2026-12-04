@@ -57,16 +57,16 @@ public static class WebServer
 {
     public const string CookieName = "srv_token";
     public const string HeaderName = "X-Srv-Token";
-    private const string TokenFile = "web-token.txt";
+    public const string TokenFile = "web-token.txt";
 
     /// <summary>
-    /// Reads the token kept in the data folder, or creates one. Keeping it means a bookmarked
+    /// Reads the token kept in the data folder (its <see cref="DataLayout.UserFolder"/> in service mode), or creates one. Keeping it means a bookmarked
     /// address still works after a restart; delete the file to issue a new one.
     /// </summary>
     public static string LoadOrCreateToken(string dataDir)
     {
         Directory.CreateDirectory(dataDir);
-        var path = Path.Combine(dataDir, TokenFile);
+        var path = Path.Combine(DataLayout.UserDir(dataDir), TokenFile);
         if (File.Exists(path))
         {
             var existing = File.ReadAllText(path).Trim();
@@ -156,6 +156,11 @@ public static class WebServer
             Range(r, out var from, out var to, out var problem)
                 ? Results.Ok(reports.Network(from, to, Int(r, "top", 20, 1, 100), Int(r, "dest", 8, 1, 50)))
                 : problem);
+
+        // Machine sessions (boot / sleep / shutdown), sign-ins and processes backfilled at collection start.
+        var sessions = new SessionStore(options.DataDir);
+        api.MapGet("/sessions", (HttpRequest r) =>
+            Range(r, out var from, out var to, out var problem) ? Results.Ok(sessions.Read(from, to)) : problem);
 
         var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);

@@ -90,6 +90,20 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         Console.WriteLine(store is null
             ? "Database: off (--no-db)"
             : $"Database: {Path.GetFullPath(options.DataDir!)} (one file per day, keeping {options.RetainDays} days)");
+
+        // Session boundaries from the System log, and what was already running before collection began.
+        var sessions = options.DataDir is null ? null : new SessionTracker(new SessionStore(options.DataDir), options.SysmonChannel);
+        if (sessions is not null)
+        {
+            var (events, pollError) = sessions.Poll();
+            var (backfilled, backfillError) = sessions.Backfill(DateTime.UtcNow);
+            Console.WriteLine($"Sessions: {events} new boot/sleep/sign-in events, {backfilled} processes backfilled");
+            foreach (var problem in new[] { pollError, backfillError }.OfType<string>())
+            {
+                Console.Error.WriteLine(problem);
+            }
+        }
+
         Console.WriteLine();
 
         Update(s => s with
@@ -120,6 +134,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         net.Flush();
         TrySample(sampler, tracker, processes, net, files);
         var isWarmup = true;
+        var windowsSincePoll = 0;
         var awayThreshold = TimeSpan.FromMinutes(options.AwayMinutes);
         DateTime? awaySinceUtc = null;
         try
@@ -193,6 +208,16 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                         },
                         jsonOptions);
                     await jsonl.WriteLineAsync(line);
+                }
+
+                // New boundary events every minute or so; resuming from sleep shows up here.
+                if (sessions is not null && ++windowsSincePoll * options.IntervalSeconds >= 60)
+                {
+                    windowsSincePoll = 0;
+                    if (sessions.Poll().Error is { } pollError)
+                    {
+                        Console.Error.WriteLine(pollError);
+                    }
                 }
 
                 isWarmup = false;

@@ -25,6 +25,9 @@ internal static partial class WindowsServiceManager
     public const string DisplayName = "System Resource Viewer";
     public const string Description = "记录开机后和空闲时电脑在做什么（进程、磁盘、网络），供系统资源查看器和 MCP 查询。只读，不修改系统。";
 
+    private const string ServiceKey = $@"SYSTEM\CurrentControlSet\Services\{ServiceName}";
+    private const string UserValue = "RegisteredUser";
+
     public static string InstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SystemResourceViewer");
 
     /// <summary>Installed, running, and the program and data folder it was registered with.</summary>
@@ -45,7 +48,7 @@ internal static partial class WindowsServiceManager
 
     private static string? ReadImagePath()
     {
-        using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{ServiceName}");
+        using var key = Registry.LocalMachine.OpenSubKey(ServiceKey);
         return key?.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
     }
 
@@ -115,8 +118,9 @@ internal static partial class WindowsServiceManager
 
     /// <summary>
     /// Copies the program, registers and starts the service. Needs administrator rights.
-    /// <paramref name="user"/> (the person installing) gets modify rights on the data folder so the
-    /// page they open can keep working with files the service creates.
+    /// <paramref name="user"/> (the person installing) is the registered user: they may read what the
+    /// service records and keep the page's own files in the data folder's user subfolder (see
+    /// <see cref="SecureDataDir"/>).
     /// </summary>
     public static void Install(string dataDir, SecurityIdentifier? user)
     {
@@ -130,7 +134,7 @@ internal static partial class WindowsServiceManager
         Directory.CreateDirectory(dataDir);
         if (user is not null)
         {
-            GrantModify(dataDir, user);
+            SecureDataDir(dataDir, user);
         }
 
         var imagePath = $"\"{exe}\" service --data-dir \"{dataDir.TrimEnd('\\')}\"";
@@ -155,6 +159,12 @@ internal static partial class WindowsServiceManager
             SetRestartOnFailure(svc);
         }
 
+        if (user is not null)
+        {
+            using var parameters = Registry.LocalMachine.CreateSubKey($@"{ServiceKey}\Parameters");
+            parameters.SetValue(UserValue, user.Value);
+        }
+
         using var sc = new ServiceController(ServiceName);
         sc.Start();
         sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(60));
@@ -163,6 +173,8 @@ internal static partial class WindowsServiceManager
     /// <summary>Stops and deletes the service, then the program copy unless <paramref name="keepProgram"/>. Data stays.</summary>
     public static void Uninstall(bool keepProgram = false)
     {
+        var (_, _, _, dataDir) = Query();
+        var user = RegisteredUser();
         try
         {
             using var sc = new ServiceController(ServiceName);
@@ -191,6 +203,26 @@ internal static partial class WindowsServiceManager
         if (!keepProgram)
         {
             DeleteInstallDir();
+        }
+
+        // Back to portable: the registered user may write the whole data folder again.
+        if (dataDir is not null && user is not null && Directory.Exists(dataDir))
+        {
+            AddRule(new DirectoryInfo(dataDir), user, FileSystemRights.Modify);
+        }
+    }
+
+    /// <summary>The user registered at install, who may read the data; null when not installed or unknown.</summary>
+    public static SecurityIdentifier? RegisteredUser()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey($@"{ServiceKey}\Parameters");
+        try
+        {
+            return key?.GetValue(UserValue) is string sid ? new SecurityIdentifier(sid) : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 
@@ -248,32 +280,101 @@ internal static partial class WindowsServiceManager
         }
     }
 
-    private static void GrantModify(string dir, SecurityIdentifier user)
+    /// <summary>
+    /// Makes the data folder writable only by SYSTEM and administrators, readable by <paramref name="user"/>,
+    /// and gives the user a subfolder of their own for the page's files, which are moved there.
+    /// </summary>
+    /// <remarks>
+    /// The folder's access list stops inheriting (a folder on D:\ would otherwise let every
+    /// signed-in user write), and existing files and folders are handed to the administrators group,
+    /// because an owner can always change a file's access list.
+    /// </remarks>
+    internal static void SecureDataDir(string dataDir, SecurityIdentifier user)
     {
-        var info = new DirectoryInfo(dir);
-        var acl = info.GetAccessControl();
-        acl.AddAccessRule(new FileSystemAccessRule(
-            user,
-            FileSystemRights.Modify | FileSystemRights.Synchronize,
-            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-            PropagationFlags.None,
-            AccessControlType.Allow));
-        info.SetAccessControl(acl);
+        var root = new DirectoryInfo(dataDir);
+        var userDir = new DirectoryInfo(Path.Combine(dataDir, Srv.Core.DataLayout.UserFolder));
+        userDir.Create();
+        AddRule(userDir, user, FileSystemRights.Modify);
+        MoveUserFiles(root, userDir);
 
-        // Existing files keep their own ACLs; give the user the same rights on them.
-        foreach (var file in info.EnumerateFiles())
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.SetOwner(admins);
+        acl.AddAccessRule(Rule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl));
+        acl.AddAccessRule(Rule(admins, FileSystemRights.FullControl));
+        acl.AddAccessRule(Rule(user, FileSystemRights.ReadAndExecute));
+        root.SetAccessControl(acl);
+
+        foreach (var entry in root.EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
         {
             try
             {
-                var fa = file.GetAccessControl();
-                fa.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.Modify | FileSystemRights.Synchronize, AccessControlType.Allow));
-                file.SetAccessControl(fa);
+                ResetToInherited(entry, admins, keepUserRule: entry.FullName.Equals(userDir.FullName, StringComparison.OrdinalIgnoreCase) ? user : null);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
+                Console.Error.WriteLine($"Could not reset the access list of {entry.FullName}: {e.Message}");
             }
         }
     }
+
+    /// <summary>Moves the page's files from the top of the data folder into the user folder; retries briefly while the page has one open.</summary>
+    private static void MoveUserFiles(DirectoryInfo root, DirectoryInfo userDir)
+    {
+        foreach (var name in Srv.Core.DataLayout.UserFiles)
+        {
+            var from = Path.Combine(root.FullName, name);
+            var to = Path.Combine(userDir.FullName, name);
+            for (var attempt = 0; attempt < 10 && File.Exists(from); attempt++)
+            {
+                try
+                {
+                    File.Move(from, to, overwrite: true);
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(200);
+                }
+            }
+        }
+    }
+
+    /// <summary>Owner → administrators, explicit entries removed so only the folder's rules apply (plus the user's rule on their own folder).</summary>
+    private static void ResetToInherited(FileSystemInfo entry, SecurityIdentifier owner, SecurityIdentifier? keepUserRule)
+    {
+        FileSystemSecurity acl = entry is DirectoryInfo d ? d.GetAccessControl() : ((FileInfo)entry).GetAccessControl();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+        {
+            acl.RemoveAccessRuleSpecific(rule);
+        }
+
+        if (keepUserRule is not null)
+        {
+            acl.AddAccessRule(Rule(keepUserRule, FileSystemRights.Modify));
+        }
+
+        if (entry is DirectoryInfo dir)
+        {
+            dir.SetAccessControl((DirectorySecurity)acl);
+        }
+        else
+        {
+            ((FileInfo)entry).SetAccessControl((FileSecurity)acl);
+        }
+    }
+
+    private static void AddRule(DirectoryInfo dir, SecurityIdentifier user, FileSystemRights rights)
+    {
+        var acl = dir.GetAccessControl();
+        acl.AddAccessRule(Rule(user, rights));
+        dir.SetAccessControl(acl);
+    }
+
+    private static FileSystemAccessRule Rule(SecurityIdentifier who, FileSystemRights rights) =>
+        new(who, rights | FileSystemRights.Synchronize, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
 
     private static void SetRestartOnFailure(SafeServiceHandle svc)
     {

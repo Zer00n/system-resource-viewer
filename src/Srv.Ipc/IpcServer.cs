@@ -22,20 +22,24 @@ public sealed class IpcServer : IAsyncDisposable
     private readonly string _name;
     private readonly IpcHandler _handler;
     private readonly Func<string, NamedPipeServerStream> _createPipe;
-    private readonly Func<NamedPipeServerStream, bool> _accept;
+    private readonly Func<NamedPipeServerStream, string?> _refuse;
     private readonly CancellationTokenSource _stop = new();
     private readonly List<Task> _connections = [];
     private Task? _listen;
 
     /// <param name="createPipe">Creates one server instance of the pipe; default: any local user may connect.</param>
-    /// <param name="accept">Checks a connected client (e.g. its process path); false drops it before any request is read.</param>
-    public IpcServer(string name, IpcHandler handler, Func<string, NamedPipeServerStream>? createPipe = null, Func<NamedPipeServerStream, bool>? accept = null, int maxClients = 8)
+    /// <param name="refuse">
+    /// Checks a connected client (e.g. which program it is) and returns why it is refused, or null to
+    /// serve it. A refused client gets that reason as the answer to its first request, then the
+    /// connection is closed; no handler runs for it.
+    /// </param>
+    public IpcServer(string name, IpcHandler handler, Func<string, NamedPipeServerStream>? createPipe = null, Func<NamedPipeServerStream, string?>? refuse = null, int maxClients = 8)
     {
         _name = name;
         _handler = handler;
         MaxClients = maxClients;
         _createPipe = createPipe ?? (n => new NamedPipeServerStream(n, PipeDirection.InOut, maxClients, PipeTransmissionMode.Byte, PipeOptions.Asynchronous));
-        _accept = accept ?? (_ => true);
+        _refuse = refuse ?? (_ => null);
     }
 
     public int MaxClients { get; }
@@ -77,18 +81,45 @@ public sealed class IpcServer : IAsyncDisposable
                 continue;
             }
 
-            if (!_accept(pipe))
+            string? reason;
+            try
+            {
+                reason = _refuse(pipe);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                reason = "the caller could not be checked: " + e.GetType().Name;
+            }
+
+            if (reason is not null)
             {
                 Refused++;
-                await pipe.DisposeAsync();
-                continue;
             }
 
             lock (_connections)
             {
                 _connections.RemoveAll(t => t.IsCompleted);
-                _connections.Add(Task.Run(() => ServeAsync(pipe, ct), CancellationToken.None));
+                _connections.Add(Task.Run(() => reason is null ? ServeAsync(pipe, ct) : RefuseAsync(pipe, reason, ct), CancellationToken.None));
             }
+        }
+    }
+
+    /// <summary>Answers the first request with the reason (so the caller can show it) and closes; gives up after a few seconds.</summary>
+    private static async Task RefuseAsync(NamedPipeServerStream pipe, string reason, CancellationToken ct)
+    {
+        await using var _ = pipe;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var request = await IpcFraming.ReadAsync<IpcRequest>(pipe, timeout.Token).ConfigureAwait(false);
+            if (request is not null)
+            {
+                await IpcFraming.WriteAsync(pipe, new IpcResponse(request.Id, false, null, reason), timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OperationCanceledException or ObjectDisposedException or IpcException)
+        {
         }
     }
 

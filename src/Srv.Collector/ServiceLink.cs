@@ -167,9 +167,13 @@ internal sealed class ServiceLink(ICollectorControl local, string dataDir) : ICo
     {
         // The service would fail to start its ETW session while this process holds it.
         await local.StopAsync();
+        // The registered user is whoever runs this page, also when Windows asks someone else for the
+        // administrator password.
+        using var me = WindowsIdentity.GetCurrent();
+        var user = me.User;
         var error = CollectorSession.IsAdministrator()
-            ? await Task.Run(() => Run(() => { using var me = WindowsIdentity.GetCurrent(); WindowsServiceManager.Install(Path.GetFullPath(dataDir), me.User); }), ct)
-            : await ElevatedAsync(["service", "install", "--data-dir", Path.GetFullPath(dataDir)], ct);
+            ? await Task.Run(() => Run(() => WindowsServiceManager.Install(Path.GetFullPath(dataDir), user)), ct)
+            : await ElevatedAsync(["service", "install", "--data-dir", Path.GetFullPath(dataDir), .. user is null ? Array.Empty<string>() : ["--user", user.Value]], ct);
         Query(fresh: true);
         return error;
     }
