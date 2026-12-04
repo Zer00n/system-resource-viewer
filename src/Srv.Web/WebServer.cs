@@ -234,6 +234,7 @@ public static class WebServer
         MapResources(api.MapGroup("/resources"), reports);
         MapHealth(api.MapGroup("/health"), health, settings);
         MapPrograms(api.MapGroup("/programs"), profiler);
+        MapSuspects(api.MapGroup("/suspects"), new SuspectService(inventoryStore, programs, options.Inspector));
         MapAlerts(api.MapGroup("/alerts"), alerts, programs);
         MapExport(api, exporter);
 
@@ -299,6 +300,82 @@ public static class WebServer
 
     /// <summary>A user's mark from the page.</summary>
     public sealed record MarkBody(string Path, string? Mark, string? Note);
+
+    public sealed record WhitelistBody(string Kind, string Value, string? Note);
+
+    // Suspect scoring (task book §6): rules with evidence, context reductions, levels; whitelist by thumbprint or hash.
+    private static void MapSuspects(RouteGroupBuilder g, SuspectService suspects)
+    {
+        // ?level=hint|suspect|high (the lowest level listed; default hint), ?all=true also lists scores below 20 and whitelisted ones.
+        // The first call starts a run; ?wait=true waits for it.
+        g.MapGet("/", async (HttpRequest r) =>
+        {
+            if (suspects.Last is null || r.Query["refresh"] == "true")
+            {
+                var run = suspects.Refresh();
+                if (r.Query["wait"] == "true")
+                {
+                    try
+                    {
+                        await run.WaitAsync(TimeSpan.FromMinutes(10));
+                    }
+                    catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                    {
+                    }
+                }
+            }
+
+            var all = r.Query["all"] == "true";
+            var min = r.Query["level"].ToString() switch
+            {
+                Srv.Core.Scoring.SuspectLevel.High => Srv.Core.Scoring.SuspectLevel.HighAt,
+                Srv.Core.Scoring.SuspectLevel.Suspect => Srv.Core.Scoring.SuspectLevel.SuspectAt,
+                _ => Srv.Core.Scoring.SuspectLevel.HintAt,
+            };
+            var list = suspects.Last?.Suspects ?? [];
+            var counts = list.GroupBy(s => s.Level).ToDictionary(x => x.Key, x => x.Count());
+            return Results.Ok(new
+            {
+                status = suspects.Status,
+                counts,
+                rules = Srv.Core.Scoring.SuspectRules.All,
+                suspects = list.Where(s => all || s.Score >= min).Take(Int(r, "top", 500, 1, 5000)),
+            });
+        });
+
+        g.MapPost("/refresh", () =>
+        {
+            _ = suspects.Refresh();
+            return Results.Ok(suspects.Status);
+        });
+
+        g.MapGet("/whitelist", () => Results.Ok(suspects.Programs.Whitelist()));
+
+        g.MapPut("/whitelist", (WhitelistBody b) =>
+        {
+            try
+            {
+                var entry = suspects.Programs.AddWhitelist(b.Kind, b.Value, b.Note);
+                _ = suspects.Refresh();
+                return Results.Ok(entry);
+            }
+            catch (ArgumentException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
+
+        g.MapDelete("/whitelist", (HttpRequest r) =>
+        {
+            var removed = suspects.Programs.RemoveWhitelist(r.Query["kind"].ToString(), r.Query["value"].ToString());
+            if (removed)
+            {
+                _ = suspects.Refresh();
+            }
+
+            return removed ? Results.Ok(new { removed }) : Results.NotFound(new { error = "白名单里没有这一项" });
+        });
+    }
 
     private static void MapPrograms(RouteGroupBuilder g, ProgramProfiler profiler)
     {

@@ -49,7 +49,7 @@ internal static class SigCheckCommand
         var rows = files.Select(f =>
         {
             var s = Authenticode.Verify(f);
-            return new { path = f, status = s.Status, signer = s.Signer, thumbprint = s.Thumbprint, signedUtc = s.SignedUtc, certExpired = s.CertExpired, catalog = s.Catalog };
+            return new { path = f, status = s.Status, signer = s.Signer, thumbprint = s.Thumbprint, signedUtc = s.SignedUtc, certExpired = s.CertExpired, catalog = s.Catalog, code = s.Code.ToString("X8") };
         }).ToList();
 
         if (json)

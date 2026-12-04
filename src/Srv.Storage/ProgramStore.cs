@@ -82,6 +82,9 @@ public sealed record ProgramProfile(
     bool Alerted,
     SignatureDetail? Detail = null);
 
+/// <summary>A whitelist entry for suspect scoring: a signing certificate thumbprint or a file SHA-256, never a name.</summary>
+public sealed record WhitelistEntry(string Kind, string Value, string? Note, DateTime AddedUtc);
+
 /// <summary>An alert raised by the rules, whether or not a notification was shown.</summary>
 public sealed record AlertRecord(long Id, DateTime TimeUtc, string Kind, string Key, string Title, string Body, bool Notified);
 
@@ -130,6 +133,13 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
         );
         CREATE INDEX IF NOT EXISTS ix_alerts_time ON alerts (time_utc);
         CREATE INDEX IF NOT EXISTS ix_alerts_key ON alerts (kind, key);
+        CREATE TABLE IF NOT EXISTS whitelist (
+            kind       TEXT NOT NULL CHECK (kind IN ('thumbprint', 'sha256')),
+            value      TEXT NOT NULL COLLATE NOCASE,
+            note       TEXT,
+            added_utc  TEXT NOT NULL,
+            PRIMARY KEY (kind, value)
+        );
         """;
 
     private const string Columns = """
@@ -481,6 +491,63 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
             }
 
             return list;
+        }
+    }
+
+    public IReadOnlyList<WhitelistEntry> Whitelist()
+    {
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT kind, value, note, added_utc FROM whitelist ORDER BY added_utc;";
+            using var r = cmd.ExecuteReader();
+            var list = new List<WhitelistEntry>();
+            while (r.Read())
+            {
+                list.Add(new WhitelistEntry(r.GetString(0), r.GetString(1), Str(r, 2), Parse(r.GetString(3))));
+            }
+
+            return list;
+        }
+    }
+
+    /// <summary>Adds or updates an entry. <paramref name="kind"/> is "thumbprint" (40 hex) or "sha256" (64 hex).</summary>
+    public WhitelistEntry AddWhitelist(string kind, string value, string? note)
+    {
+        var v = value.Trim().Replace(" ", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+        var length = kind switch { "thumbprint" => 40, "sha256" => 64, _ => throw new ArgumentException("kind must be thumbprint or sha256", nameof(kind)) };
+        if (v.Length != length || !v.All(char.IsAsciiHexDigit))
+        {
+            throw new ArgumentException($"{kind} must be {length} hex digits", nameof(value));
+        }
+
+        var entry = new WhitelistEntry(kind, v, string.IsNullOrWhiteSpace(note) ? null : note.Trim(), _clock());
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT INTO whitelist (kind, value, note, added_utc) VALUES ($k, $v, $n, $t) ON CONFLICT (kind, value) DO UPDATE SET note = excluded.note;";
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$v", v);
+            cmd.Parameters.AddWithValue("$n", (object?)entry.Note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$t", Iso(entry.AddedUtc));
+            cmd.ExecuteNonQuery();
+        }
+
+        return entry;
+    }
+
+    public bool RemoveWhitelist(string kind, string value)
+    {
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "DELETE FROM whitelist WHERE kind = $k AND value = $v;";
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$v", value.Trim());
+            return cmd.ExecuteNonQuery() > 0;
         }
     }
 

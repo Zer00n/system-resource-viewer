@@ -13,7 +13,7 @@ namespace Srv.Engine;
 /// <param name="SignedUtc">Time of the countersignature (timestamp), when the signature has one.</param>
 /// <param name="CertExpired">The signing certificate's validity has ended (harmless when timestamped).</param>
 /// <param name="Catalog">Signed through a Windows catalog rather than inside the file.</param>
-internal sealed record SignatureInfo(string Status, string? Signer, string? Thumbprint, DateTime? SignedUtc, bool? CertExpired, bool Catalog);
+internal sealed record SignatureInfo(string Status, string? Signer, string? Thumbprint, DateTime? SignedUtc, bool? CertExpired, bool Catalog, int Code = 0);
 
 /// <summary>
 /// Native Authenticode check: WinVerifyTrust on the file's own signature, and when it has none, on the
@@ -181,18 +181,29 @@ internal static class Authenticode
 
     private static (int Code, SignatureInfo Info) Run(uint choice, IntPtr union, bool catalog)
     {
-        var code = Verify(choice, union, WtdRevokeWholeChain, out var details);
+        var code = Verify(choice, union, WtdRevokeWholeChain, WtdCacheOnlyUrlRetrieval, out var details);
         if (code is CryptENoRevocationCheck or CryptERevocationOffline or CertERevocationFailure)
         {
             // No cached revocation list: check the rest without it.
-            code = Verify(choice, union, WtdRevokeNone, out details);
+            code = Verify(choice, union, WtdRevokeNone, WtdCacheOnlyUrlRetrieval, out details);
+        }
+
+        if (Map(code) == SignatureStatus.Untrusted)
+        {
+            // Usually an intermediate certificate that is not on this PC yet: let Windows fetch it from
+            // the address in the certificate, as it does when it runs the file (revocation still off).
+            var again = Verify(choice, union, WtdRevokeNone, 0, out var more);
+            if (Map(again) != SignatureStatus.Untrusted)
+            {
+                (code, details) = (again, more);
+            }
         }
 
         var status = Map(code);
-        return (code, new SignatureInfo(status, details.Signer, details.Thumbprint, details.SignedUtc, details.Expired, catalog));
+        return (code, new SignatureInfo(status, details.Signer, details.Thumbprint, details.SignedUtc, details.Expired, catalog, code));
     }
 
-    private static int Verify(uint choice, IntPtr union, uint revocation, out (string? Signer, string? Thumbprint, DateTime? SignedUtc, bool? Expired) details)
+    private static int Verify(uint choice, IntPtr union, uint revocation, uint provFlags, out (string? Signer, string? Thumbprint, DateTime? SignedUtc, bool? Expired) details)
     {
         details = default;
         var data = new WinTrustData
@@ -203,7 +214,7 @@ internal static class Authenticode
             DwUnionChoice = choice,
             PUnion = union,
             DwStateAction = WtdStateActionVerify,
-            DwProvFlags = WtdCacheOnlyUrlRetrieval,
+            DwProvFlags = provFlags,
         };
         var code = WinVerifyTrust(new IntPtr(-1), ref _genericVerifyV2, ref data);
         try

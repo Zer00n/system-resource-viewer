@@ -149,7 +149,7 @@ jobs:
           $wrong = @()
           foreach ($r in $rows | Where-Object status -ne "valid") {
             $ps = (Get-AuthenticodeSignature -LiteralPath $r.path).Status
-            Write-Host "  $($r.status) (PowerShell: $ps) $($r.path)"
+            Write-Host "  $($r.status) 0x$($r.code) (PowerShell: $ps) $($r.path)"
             if ($ps -eq "Valid") { $wrong += $r }
           }
           if ($wrong.Count -gt 0) { throw "$($wrong.Count) files we call not valid are valid to Get-AuthenticodeSignature" }
@@ -613,6 +613,93 @@ jobs:
             # M3-5: compare with Sysinternals autorunsc (downloaded here, never shipped).
             ./build/autoruns-compare.ps1 -Base $base -Token $token
             if ($LASTEXITCODE -ne 0) { throw "autoruns comparison failed" }
+
+            # M4-2: harmless simulation. Copies of Windows files with one byte changed (so their catalog or
+            # embedded signature no longer matches), odd names and places, and persistence points that use them.
+            # Nothing here runs; the files are only read.
+            $m4 = "C:\Users\Public\SrvCi M4"
+            New-Item -ItemType Directory -Path $m4 -Force | Out-Null
+            function Tampered($from, $to) {
+              $b = [IO.File]::ReadAllBytes($from); $i = [int]($b.Length / 2); $b[$i] = $b[$i] -bxor 0xFF
+              [IO.File]::WriteAllBytes($to, $b)
+            }
+            $note = "$env:SystemRoot\System32\notepad.exe"
+            Tampered $note "$m4\svchost.exe"
+            Tampered $note "$m4\scvhost.exe"
+            Tampered $note "$m4\invoice.pdf.exe"
+            Tampered $note "$m4\AnyDesk.exe"
+            $rtlo = "$m4\srvci" + [char]0x202E + "txt.exe"
+            Tampered $note $rtlo
+            $signedExe = (Get-Command dotnet).Source
+            Write-Host "embedded-signed sample: $signedExe $((Get-AuthenticodeSignature $signedExe).Status)"
+            Tampered $signedExe "$m4\dotnet-bad.exe"
+            Tampered "$env:SystemRoot\System32\drivers\null.sys" "$m4\srvci.sys"
+            foreach ($n in "svchost", "scvhost", "invoice.pdf", "AnyDesk", "dotnet-bad") {
+              New-ItemProperty -Path $run -Name "SrvCiM4_$n" -Value "`"$m4\$n.exe`"" -PropertyType String -Force | Out-Null
+            }
+            New-ItemProperty -Path $run -Name "SrvCiM4_rtlo" -Value "`"$rtlo`"" -PropertyType String -Force | Out-Null
+            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("exit"))
+            New-ItemProperty -Path $run -Name "SrvCiM4_blob" -Value "powershell.exe -NoProfile -EncodedCommand $enc" -PropertyType String -Force | Out-Null
+            sc.exe create SrvCiM4Svc binPath= "$m4\svchost.exe -k ci" start= demand | Out-Host
+            sc.exe create SrvCiM4Drv type= kernel binPath= "$m4\srvci.sys" start= demand | Out-Host
+            # A task hidden the way malware hides it: its SD value removed from the task cache (needs SYSTEM).
+            Register-ScheduledTask -TaskName "SrvCiNoSd" -Action (New-ScheduledTaskAction -Execute "$m4\svchost.exe") -Trigger (New-ScheduledTaskTrigger -AtLogOn) | Out-Null
+            $treeKey = "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\SrvCiNoSd"
+            Register-ScheduledTask -TaskName "SrvCiStripSd" -Action (New-ScheduledTaskAction -Execute "reg.exe" -Argument "delete `"$treeKey`" /v SD /f") `
+              -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest) | Out-Null
+            Start-ScheduledTask -TaskName "SrvCiStripSd"
+            Start-Sleep -Seconds 5
+            Write-Host "SD left on SrvCiNoSd: $((Get-ItemProperty "Registry::$treeKey" -ErrorAction SilentlyContinue).SD -ne $null)"
+            Unregister-ScheduledTask -TaskName "SrvCiStripSd" -Confirm:$false
+            $exclusion = $false
+            try { Add-MpPreference -ExclusionPath "C:\SrvCiExcluded" -ErrorAction Stop; $exclusion = $true } catch { Write-Host "::notice::Defender exclusion not added: $($_.Exception.Message)" }
+
+            $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+            Write-Host "inventory scan: HTTP $($r.StatusCode)"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $sus = Invoke-RestMethod "$base/api/suspects?refresh=true&wait=true&all=true" -Headers $h -TimeoutSec 900
+            Write-Host ("suspects: {0} scored over {1} files in {2:N1} s (service says {3:N1} s); levels: {4}" -f @($sus.suspects).Count, $sus.status.files, $sw.Elapsed.TotalSeconds, $sus.status.seconds, ($sus.counts | ConvertTo-Json -Compress))
+            if ($sus.status.error) { throw "scoring failed: $($sus.status.error)" }
+            foreach ($x in @($sus.suspects) | Where-Object { $_.score -ge 20 }) {
+              Write-Host "  [$($x.level) $($x.score)] $($x.name) | $(($x.hits | ForEach-Object { "$($_.rule)+$($_.weight)" }) -join ' ') | -$(($x.reductions | ForEach-Object { $_.points }) -join '-') | $($x.path)"
+            }
+            function Hits($match) {
+              $x = @($sus.suspects | Where-Object { "$($_.path) $($_.name) $(@($_.persistence | ForEach-Object key) -join ' ')" -like $match })
+              if ($x.Count -lt 1) { throw "no suspect like '$match'" }
+              @($x | ForEach-Object { $_.hits } | ForEach-Object { $_.rule })
+            }
+            $expect = [ordered]@{
+              "*SrvCi M4\svchost.exe*" = @("MASQ_SYSPROC_PATH", "SIG_VENDOR_CLAIM_UNSIGNED", "LOC_PERSIST_USER_WRITABLE", "LOC_SERVICE_USER_WRITABLE", "PATH_UNQUOTED_SERVICE", "SVC_NEW", "PERSIST_HIDDEN_TASK")
+              "*SrvCi M4\scvhost.exe*" = @("MASQ_NAME_LOOKALIKE")
+              "*SrvCi M4\invoice.pdf.exe*" = @("MASQ_DOUBLE_EXT")
+              ("*SrvCi M4\srvci" + [char]0x202E + "*") = @("MASQ_RTLO")
+              "*SrvCi M4\dotnet-bad.exe*" = @("SIG_INVALID")
+              "*SrvCi M4\srvci.sys*" = @("DRV_UNSIGNED")
+              "*SrvCi M4\AnyDesk.exe*" = @("RMM_TOOL")
+              "*green\srvci-green.exe*" = @("PE_ORIGNAME_MISMATCH", "PERSIST_WMI_SUBSCRIPTION")
+              "*SrvCiM4_blob*" = @("PERSIST_REG_SCRIPT_BLOB")
+              "*System32\notepad.exe*" = @("PERSIST_IFEO_DEBUGGER")
+              "*SrvCiGone*" = @("ORPHAN_PERSISTENCE")
+            }
+            if ($exclusion) { $expect["*SrvCiExcluded*"] = @("PERSIST_DEFENDER_EXCLUSION") }
+            $missed = @()
+            foreach ($k in $expect.Keys) { $got = Hits $k; foreach ($rule in $expect[$k]) { if ($got -notcontains $rule) { $missed += "$k -> $rule (got $($got -join ','))" } } }
+            if ($missed.Count -gt 0) { throw "rules not hit:`n$($missed -join "`n")" }
+            $masq = @($sus.suspects | Where-Object { $_.path -like "*SrvCi M4\svchost.exe" })[0]
+            if ($masq.level -ne "high") { throw "the fake svchost should be high: $($masq | ConvertTo-Json -Compress -Depth 5)" }
+            # Acceptance: nothing on the clean runner itself is high.
+            $high = @($sus.suspects | Where-Object { $_.level -eq "high" -and "$($_.path) $($_.name) $(@($_.persistence | ForEach-Object key) -join ' ')" -notmatch "SrvCi|srvci" })
+            if ($high.Count -gt 0) { throw "high on the clean runner: $(($high | ForEach-Object { "$($_.name) $($_.path) $(($_.hits | ForEach-Object rule) -join ',')" }) -join '; ')" }
+            if (($sus.suspects | Where-Object { $_.hits.evidence.value -match "病毒" -or $_.name -match "病毒" }) -or ($sus.rules | Where-Object { "$($_.title)$($_.explain)" -match "病毒" })) { throw "wording" }
+
+            # Whitelist by hash: the fake svchost drops to 0; names are refused.
+            $hash = (Get-FileHash "$m4\svchost.exe" -Algorithm SHA256).Hash
+            $null = Invoke-RestMethod "$base/api/suspects/whitelist" -Method Put -ContentType "application/json" -Headers $h -Body (@{ kind = "sha256"; value = $hash; note = "ci" } | ConvertTo-Json)
+            $bad = Invoke-WebRequest "$base/api/suspects/whitelist" -Method Put -ContentType "application/json" -Headers $h -Body (@{ kind = "name"; value = "svchost.exe" } | ConvertTo-Json) -SkipHttpErrorCheck
+            if ($bad.StatusCode -ne 400) { throw "a name whitelist must be refused, got $($bad.StatusCode)" }
+            $sus = Invoke-RestMethod "$base/api/suspects?refresh=true&wait=true&all=true" -Headers $h -TimeoutSec 900
+            $w = @($sus.suspects | Where-Object { $_.path -like "*SrvCi M4\svchost.exe" })[0]
+            if ($w.whitelisted -ne "sha256" -or $w.score -ne 0) { throw "whitelisted file still scored: $($w | ConvertTo-Json -Compress -Depth 3)" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
