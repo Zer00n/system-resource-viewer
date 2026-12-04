@@ -37,6 +37,8 @@ public sealed class SuspectService(
     private readonly object _start = new();
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
     private readonly Func<string, PeInfo?> _pe = peReader ?? PeReader.TryRead;
+    // Whether program files exist, for the catalog and the orphan check (missing programs).
+    private readonly Func<string, bool>? _exists = fileExists ?? (OperatingSystem.IsWindows() ? File.Exists : null);
     private readonly string _windows = systemRoot ?? (OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows");
     private Task? _running;
     private SuspectReport? _last;
@@ -96,7 +98,7 @@ public sealed class SuspectService(
             .Select(s => new PersistenceFact(s.Item, s.FirstSeenUtc, firstScans.TryGetValue(s.Item.Kind, out var first) && s.FirstSeenUtc > first.AddMinutes(1)))
             .ToList();
 
-        var catalog = inventory.Catalog(_windows, fileExists);
+        var catalog = inventory.Catalog(_windows, _exists);
         var profiles = programs.List();
         var activity = Activity();
         var paths = catalog.Select(p => p.Path)
@@ -111,7 +113,7 @@ public sealed class SuspectService(
         var files = await FilesAsync(paths, profiles.ToDictionary(p => p.Path, StringComparer.OrdinalIgnoreCase), ct);
 
         var identities = files.Values.ToDictionary(f => f.Path, f => new FileIdentity(f.Company, f.Product, f.Signer), StringComparer.OrdinalIgnoreCase);
-        var (apps, orphans) = AppClustering.Build(catalog, inventory.Apps(), persistence.Select(p => p.Item).ToList(), identities, _windows, fileExists);
+        var (apps, orphans) = AppClustering.Build(catalog, inventory.Apps(), persistence.Select(p => p.Item).ToList(), identities, _windows, _exists);
         var appOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var a in apps.Where(a => a.Origin == ProgramOrigin.Installed))
         {
