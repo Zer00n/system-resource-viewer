@@ -13,18 +13,22 @@ namespace Srv.Collector;
 /// </summary>
 internal sealed class WindowsProgramInspector : IProgramInspector
 {
+    // Paths come in and results go out through UTF-8 files, so no console encoding is involved.
     private const string Script = """
-        $ErrorActionPreference = 'SilentlyContinue'
-        [Console]::InputEncoding = [Text.Encoding]::UTF8
-        [Console]::OutputEncoding = [Text.Encoding]::UTF8
-        $paths = [Console]::In.ReadToEnd() -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-        $out = foreach ($p in $paths) {
-          $s = Get-AuthenticodeSignature -LiteralPath $p
-          if ($s) {
-            [pscustomobject]@{ p = $p; s = "$($s.Status)"; n = $(if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' }) }
+        param([string] $In, [string] $Out)
+        $paths = [IO.File]::ReadAllLines($In, [Text.Encoding]::UTF8) | Where-Object { $_ }
+        $list = New-Object System.Collections.ArrayList
+        foreach ($p in $paths) {
+          try {
+            $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop
+            $n = ''
+            if ($s.SignerCertificate) { $n = $s.SignerCertificate.Subject }
+            [void]$list.Add([pscustomobject]@{ p = $p; s = [string]$s.Status; n = $n })
+          } catch {
+            [void]$list.Add([pscustomobject]@{ p = $p; s = 'Error'; n = '' })
           }
         }
-        ConvertTo-Json -InputObject @($out) -Compress
+        [IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $list.ToArray() -Compress), (New-Object System.Text.UTF8Encoding $false))
         """;
 
     public async Task<IReadOnlyList<ProgramFacts>> InspectAsync(IReadOnlyList<string> paths, CancellationToken ct)
@@ -74,33 +78,36 @@ internal sealed class WindowsProgramInspector : IProgramInspector
     private static async Task<Dictionary<string, (string Status, string? Signer)>> SignaturesAsync(IReadOnlyList<string> paths, CancellationToken ct)
     {
         var result = new Dictionary<string, (string, string?)>(StringComparer.OrdinalIgnoreCase);
-        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardInputEncoding = new UTF8Encoding(false),
-        };
-        foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)) })
-        {
-            psi.ArgumentList.Add(a);
-        }
-
+        var dir = Path.Combine(Path.GetTempPath(), "srv-sig-" + Guid.NewGuid().ToString("N"));
+        var script = Path.Combine(dir, "check.ps1");
+        var input = Path.Combine(dir, "paths.txt");
+        var output = Path.Combine(dir, "result.json");
         try
         {
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(script, Script, new UTF8Encoding(true), ct);
+            await File.WriteAllLinesAsync(input, paths, new UTF8Encoding(false), ct);
+
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-In", input, "-Out", output })
+            {
+                psi.ArgumentList.Add(a);
+            }
+
             using var p = Process.Start(psi);
             if (p is null)
             {
                 return result;
             }
 
-            await p.StandardInput.WriteAsync(string.Join("\n", paths));
-            p.StandardInput.Close();
-            var stdout = p.StandardOutput.ReadToEndAsync(ct);
-            _ = p.StandardError.ReadToEndAsync(ct);
+            _ = p.StandardOutput.ReadToEndAsync(ct);
+            var stderr = p.StandardError.ReadToEndAsync(ct);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(120));
             try
@@ -110,10 +117,18 @@ internal sealed class WindowsProgramInspector : IProgramInspector
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 p.Kill(entireProcessTree: true);
+                Console.Error.WriteLine("Signature check timed out.");
                 return result;
             }
 
-            var json = (await stdout).Trim();
+            if (!File.Exists(output))
+            {
+                var err = (await stderr).Trim();
+                Console.Error.WriteLine($"Signature check wrote no result (exit {p.ExitCode}): {(err.Length > 500 ? err[..500] : err)}");
+                return result;
+            }
+
+            var json = (await File.ReadAllTextAsync(output, ct)).Trim();
             if (json.Length == 0)
             {
                 return result;
@@ -133,9 +148,19 @@ internal sealed class WindowsProgramInspector : IProgramInspector
                 result[pp.GetString() ?? string.Empty] = (Map(status), Signer(subject));
             }
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or JsonException or IOException or InvalidOperationException)
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or JsonException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Signature check failed: {e.Message}");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
 
         return result;
