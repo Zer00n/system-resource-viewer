@@ -1,6 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
-using Srv.Web;
+using Srv.Core;
 
 namespace Srv.Collector;
 

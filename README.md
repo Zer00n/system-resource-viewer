@@ -2,7 +2,7 @@
 
 这个项目要回答一个问题：Windows 11 空闲时，电脑到底在忙什么。比如硬盘为什么一直在响，后台在读写哪些文件，又连了哪些网络。
 
-它是一个绿色程序：打开后在浏览器里显示硬盘读写、CPU/内存/GPU/网络、启动的程序、联网的程序和系统新增的东西，离开电脑时有异常会弹 Windows 通知，也可以把一段时间导出成报告，让大模型帮忙解读。方案和路线见[调研文档](https://claude.ai/artifact/Mpt4cmcDJdrA3zELuvCqxa)。
+它是一个绿色程序：打开后在浏览器里显示硬盘读写、CPU/内存/GPU/网络、启动的程序、联网的程序和系统新增的东西，离开电脑时有异常会弹 Windows 通知，也可以把一段时间导出成报告，让大模型帮忙解读。早期方案见[调研文档](https://claude.ai/artifact/Mpt4cmcDJdrA3zELuvCqxa)；下一阶段（服务模式、持久化盘点、可疑项打分、MCP）的现状审计和开发节奏见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 下载
 
@@ -119,7 +119,9 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 | 路径 | 内容 |
 | --- | --- |
 | `src/Srv.Core` | 跨平台逻辑：路径归并、时间窗聚合、Sysmon 事件解析、报告格式化、命令行解析（`CommandLines`，把自启动项和进程的命令行解析成真正运行的文件）、PE 文件解析与下载来源标记（`Pe`） |
-| `src/Srv.Collector` | Windows 采集器：ETW 会话、Sysmon 订阅、服务标注、空闲检测 |
+| `src/Srv.Engine` | Windows 采集引擎：ETW 会话、Sysmon 订阅与一键启用、服务标注、空闲检测、系统盘点、签名检查、资源采样 |
+| `src/Srv.Collector` | 程序入口（`srv-collector.exe`）：打开网页、托盘图标、`collect` 和 `report` 命令 |
+| `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，供以后的服务、托盘和 MCP 进程互相调用 |
 | `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
 | `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
 | `tests/Srv.Core.Tests` | 单元测试和网页接口测试，Linux 和 Windows 上都能跑 |
@@ -291,5 +293,5 @@ ETW 只在文件被打开时报告文件名，所以采集器启动之前就已�
 
 ## 已知限制
 
-- 空闲检测只能看到运行采集器的这个会话。
+- 空闲检测只能看到运行采集器的这个会话。服务模式下改由托盘程序上报（下一阶段 M1）。
 - GPU 需要 Windows 10 1709 以后的 WDDM 2.x 驱动提供性能计数器，没有时 GPU 一栏显示“—”。

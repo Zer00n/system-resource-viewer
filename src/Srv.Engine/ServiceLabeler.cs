@@ -1,7 +1,7 @@
 using System.Management;
 using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Labels a process with the Windows services it hosts, so "svchost.exe (pid 1234)" becomes

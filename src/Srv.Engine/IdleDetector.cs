@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>Time since the last keyboard or mouse input in the current session.</summary>
 /// <remarks>

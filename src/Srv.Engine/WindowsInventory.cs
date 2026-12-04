@@ -3,9 +3,8 @@ using System.Runtime.Versioning;
 using System.Text;
 using Microsoft.Win32;
 using Srv.Core;
-using Srv.Web;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Reads installed software, services, drivers, scheduled tasks and startup items from the

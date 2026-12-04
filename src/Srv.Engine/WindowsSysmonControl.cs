@@ -2,18 +2,19 @@ using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Management;
 using System.Runtime.Versioning;
-using Srv.Web;
+using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Finds out whether Sysmon is on, and turns on the built-in one with the recommended config.
 /// An existing Sysmon (built-in with its own config, or the standalone download) is never changed.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsSysmonControl(string channel) : ISysmonControl
+/// <param name="recommendedConfigPath">Where the recommended config file is (it ships inside the page assembly).</param>
+internal sealed class WindowsSysmonControl(string channel, Func<string> recommendedConfigPath) : ISysmonControl
 {
-    private static string RecommendedConfigPath => WebServer.RecommendedSysmonConfig;
+    private string RecommendedConfigPath => recommendedConfigPath();
 
     private static string BuiltInExe => Path.Combine(Environment.SystemDirectory, "sysmon.exe");
 

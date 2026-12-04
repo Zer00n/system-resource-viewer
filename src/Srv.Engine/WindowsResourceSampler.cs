@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Takes a <see cref="SystemSample"/>: every process's CPU time and memory in one

@@ -2,9 +2,8 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Srv.Storage;
-using Srv.Web;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Signature and version info of program files. Version info comes from the file itself; signatures

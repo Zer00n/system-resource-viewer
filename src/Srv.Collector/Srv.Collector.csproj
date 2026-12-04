@@ -23,14 +23,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Used through Srv.Engine. Referenced here too because the package's build targets, which copy its
+         native helpers next to the exe, only run in a project that references it directly. -->
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
-    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.15" />
-    <PackageReference Include="System.Management" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Srv.Core\Srv.Core.csproj" />
     <ProjectReference Include="..\Srv.Storage\Srv.Storage.csproj" />
+    <ProjectReference Include="..\Srv.Engine\Srv.Engine.csproj" />
     <ProjectReference Include="..\Srv.Web\Srv.Web.csproj" />
   </ItemGroup>
 

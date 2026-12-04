@@ -1,7 +1,7 @@
 using System.Diagnostics.Eventing.Reader;
 using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>Subscribes to the Sysmon event log and feeds a <see cref="SysmonWindow"/>.</summary>
 internal sealed class SysmonWatcher(string channel, SysmonWindow window, ProcessInfoCache processes) : IDisposable

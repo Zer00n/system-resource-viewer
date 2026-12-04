@@ -3,7 +3,7 @@ using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 using Microsoft.Diagnostics.Tracing.Session;
 using Srv.Core;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// Real-time kernel ETW session that feeds disk and file I/O into a <see cref="WindowAggregator"/>.

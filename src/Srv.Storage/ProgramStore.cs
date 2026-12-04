@@ -524,3 +524,10 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
     public static DateTime Parse(string s) =>
         DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 }
+
+/// <summary>Reads a program file's signature and version info; implemented by the Windows collector.</summary>
+public interface IProgramInspector
+{
+    /// <summary>Facts for each path. A path left out of the result could not be read.</summary>
+    Task<IReadOnlyList<ProgramFacts>> InspectAsync(IReadOnlyList<string> paths, CancellationToken ct);
+}

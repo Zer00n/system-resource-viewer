@@ -2,9 +2,8 @@ using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
 using Srv.Storage;
-using Srv.Web;
 
-namespace Srv.Collector;
+namespace Srv.Engine;
 
 /// <summary>
 /// One collection run: kernel ETW, Sysmon and the database, from start until cancelled.

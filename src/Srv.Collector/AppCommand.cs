@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using Srv.Core;
+using Srv.Engine;
 using Srv.Web;
 
 namespace Srv.Collector;
@@ -105,7 +107,7 @@ internal static class AppCommand
             port,
             token,
             Collector: host,
-            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null,
+            Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel, () => Srv.Web.WebServer.RecommendedSysmonConfig) : null,
             Inventory: OperatingSystem.IsWindows() ? new WindowsInventory() : null,
             InventoryEvery: TimeSpan.FromMinutes(30),
             Notifier: tray,

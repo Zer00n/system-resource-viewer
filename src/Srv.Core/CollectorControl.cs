@@ -1,4 +1,4 @@
-namespace Srv.Web;
+namespace Srv.Core;
 
 /// <summary>What the page shows about collection.</summary>
 /// <param name="Running">Collecting now.</param>
