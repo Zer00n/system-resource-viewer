@@ -37,8 +37,16 @@ $p = Start-Process $exe -ArgumentList "-accepteula", "-nobanner", "-a", "*", "-c
 if ($p.ExitCode -ne 0) { Write-Host "autorunsc exited with $($p.ExitCode)" }
 $bytes = [IO.File]::ReadAllBytes($raw)
 $text = if ($bytes.Length -gt 1 -and $bytes[1] -eq 0) { [Text.Encoding]::Unicode.GetString($bytes) } else { [Text.Encoding]::UTF8.GetString($bytes) }
-$rows = @($text.TrimStart([char]0xFEFF) | ConvertFrom-Csv -Delimiter "`t")
-Write-Host "autorunsc: $($rows.Count) entries"
+# Skip anything before the header line (blank lines, a banner).
+$lines = $text.TrimStart([char]0xFEFF) -split "`r?`n"
+$start = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l -match "Entry Location" })
+if ($start -lt 0) {
+  Write-Host "no header in autorunsc output; first lines:"; $lines | Select-Object -First 5 | ForEach-Object { Write-Host "  $_" }
+  exit 2
+}
+$rows = @($lines[$start..($lines.Count - 1)] | Where-Object { $_.Trim().Length -gt 0 } | ConvertFrom-Csv -Delimiter "`t")
+Write-Host "autorunsc: $($rows.Count) entries; columns: $($rows[0].PSObject.Properties.Name -join ', ')"
+if (-not ($rows[0].PSObject.Properties.Name -contains "Category")) { Write-Host "no Category column"; exit 2 }
 
 $ours = @(Invoke-RestMethod "$Base/api/inventory/persistence" -Headers $h | ForEach-Object { $_ })
 $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
