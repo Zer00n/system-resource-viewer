@@ -176,6 +176,16 @@ public static class WebServer
             return Results.Ok(image.Length == 0 ? rows : rows.Where(e => e.Image?.Contains(image, StringComparison.OrdinalIgnoreCase) == true).ToList());
         });
 
+        api.MapGet("/events/network", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.NetFlows(from, to, Int(r, "limit", 5000, 1, 10_000)), r, f => f.Image, f => f.RemoteAddress))
+            : problem);
+        api.MapGet("/events/dns", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.Dns(from, to, Int(r, "limit", 5000, 1, 10_000)), r, d => d.Image, d => d.Name))
+            : problem);
+        api.MapGet("/events/beacons", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.Beacons(from, to, Int(r, "limit", 5000, 1, 10_000)), r, b => b.Image, b => b.RemoteAddress))
+            : problem);
+
         var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
@@ -682,6 +692,15 @@ public static class WebServer
             ctx.Response.ContentType = "text/plain; charset=utf-8";
             await ctx.Response.WriteAsync("需要访问令牌：请使用采集器启动时打印的地址打开，令牌也保存在数据目录的 web-token.txt 里。");
         };
+    }
+
+    /// <summary>Keeps rows whose program contains <c>?image=</c> and whose remote end / name contains <c>?q=</c> (case-insensitive).</summary>
+    private static List<T> Filter<T>(IEnumerable<T> rows, HttpRequest r, Func<T, string?> image, Func<T, string?> target)
+    {
+        var i = r.Query["image"].ToString();
+        var q = r.Query["q"].ToString();
+        return rows.Where(x => (i.Length == 0 || image(x)?.Contains(i, StringComparison.OrdinalIgnoreCase) == true)
+            && (q.Length == 0 || target(x)?.Contains(q, StringComparison.OrdinalIgnoreCase) == true)).ToList();
     }
 
     /// <summary>Reads from/to (ISO 8601) or hours (back from now). Default: the last 24 hours.</summary>

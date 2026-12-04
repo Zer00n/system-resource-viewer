@@ -105,14 +105,19 @@ internal sealed class EtwDiskCollector : IDisposable
 
         if (_net is not null)
         {
-            kernel.TcpIpSend += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
-            kernel.TcpIpRecv += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
-            kernel.TcpIpSendIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
-            kernel.TcpIpRecvIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
-            kernel.UdpIpSend += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
-            kernel.UdpIpRecv += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
-            kernel.UdpIpSendIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
-            kernel.UdpIpRecvIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
+            // Kernel TCP/IP events give the local end as source and the remote end as destination.
+            kernel.TcpIpSend += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "tcp", e.saddr, e.daddr, e.dport, e.size, sent: true);
+            kernel.TcpIpRecv += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "tcp", e.saddr, e.daddr, e.dport, e.size, sent: false);
+            kernel.TcpIpSendIPV6 += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "tcp", e.saddr, e.daddr, e.dport, e.size, sent: true);
+            kernel.TcpIpRecvIPV6 += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "tcp", e.saddr, e.daddr, e.dport, e.size, sent: false);
+            kernel.UdpIpSend += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "udp", e.saddr, e.daddr, e.dport, e.size, sent: true);
+            kernel.UdpIpRecv += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "udp", e.saddr, e.daddr, e.dport, e.size, sent: false);
+            kernel.UdpIpSendIPV6 += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "udp", e.saddr, e.daddr, e.dport, e.size, sent: true);
+            kernel.UdpIpRecvIPV6 += e => OnNet(e.TimeStamp, e.ProcessID, e.ProcessName, "udp", e.saddr, e.daddr, e.dport, e.size, sent: false);
+            kernel.TcpIpConnect += e => OnConnect(e.TimeStamp, e.ProcessID, e.ProcessName, e.saddr, e.daddr, e.dport, outbound: true);
+            kernel.TcpIpConnectIPV6 += e => OnConnect(e.TimeStamp, e.ProcessID, e.ProcessName, e.saddr, e.daddr, e.dport, outbound: true);
+            kernel.TcpIpAccept += e => OnConnect(e.TimeStamp, e.ProcessID, e.ProcessName, e.saddr, e.daddr, e.dport, outbound: false);
+            kernel.TcpIpAcceptIPV6 += e => OnConnect(e.TimeStamp, e.ProcessID, e.ProcessName, e.saddr, e.daddr, e.dport, outbound: false);
         }
 
         _thread = new Thread(() => _session.Source.Process())
@@ -155,16 +160,36 @@ internal sealed class EtwDiskCollector : IDisposable
         }
     }
 
-    private void OnNet(int pid, System.Net.IPAddress? source, System.Net.IPAddress? dest, int size, bool sent)
+    private void OnNet(DateTime time, int pid, string? name, string protocol, System.Net.IPAddress? source, System.Net.IPAddress? dest, int port, int size, bool sent)
     {
         // Loopback traffic (this page, local services) never leaves the machine.
-        if (pid == _selfPid || size <= 0 || (dest is not null && System.Net.IPAddress.IsLoopback(dest)) || (source is not null && System.Net.IPAddress.IsLoopback(source)))
+        if (pid == _selfPid || size <= 0 || IsLoopback(source, dest))
         {
             return;
         }
 
         _net!.Add(pid, sent ? size : 0, sent ? 0 : size);
+        if (Network is { } handler && dest is not null)
+        {
+            handler(new Srv.Core.Network.NetEvent(time.ToUniversalTime(), _processes.Get(pid, name).Path ?? name, protocol, dest.ToString(), port, sent ? size : 0, sent ? 0 : size));
+        }
     }
+
+    private void OnConnect(DateTime time, int pid, string? name, System.Net.IPAddress? source, System.Net.IPAddress? dest, int port, bool outbound)
+    {
+        if (pid == _selfPid || dest is null || IsLoopback(source, dest) || Network is not { } handler)
+        {
+            return;
+        }
+
+        handler(new Srv.Core.Network.NetEvent(time.ToUniversalTime(), _processes.Get(pid, name).Path ?? name, "tcp", dest.ToString(), port, 0, 0, outbound));
+    }
+
+    private static bool IsLoopback(System.Net.IPAddress? source, System.Net.IPAddress? dest) =>
+        (dest is not null && System.Net.IPAddress.IsLoopback(dest)) || (source is not null && System.Net.IPAddress.IsLoopback(source));
+
+    /// <summary>Every TCP/UDP send, receive, connect and accept to or from another machine, on the ETW thread.</summary>
+    public event Action<Srv.Core.Network.NetEvent>? Network;
 
     /// <summary>
     /// Shrinks the file-name table on request from the self-check: level 1 forgets the older generation,

@@ -68,6 +68,8 @@ public sealed class EventStore : IAsyncDisposable
 
     public void Add(FileFactRow row) => Enqueue(row);
 
+    public void Add(BeaconRow row) => Enqueue(row);
+
     private void Enqueue(object row)
     {
         int count;
@@ -136,7 +138,7 @@ public sealed class EventStore : IAsyncDisposable
 
     private static void Write(DayFile f, SqliteTransaction tx, IEnumerable<object> rows)
     {
-        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null, fact = null;
+        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null, fact = null, beacon = null;
         try
         {
             foreach (var row in rows)
@@ -184,6 +186,13 @@ public sealed class EventStore : IAsyncDisposable
                             """, tx);
                         Run(fact, DayFile.Ms(ff.TimeUtc), f.Id(ff.Path), ff.Size, DayFile.Ms(ff.ModifiedUtc), f.Id(ff.Sha256), f.Id(ff.OriginalFileName), f.Id(ff.Signer), ff.SignStatus);
                         break;
+                    case BeaconRow b:
+                        beacon ??= f.Command("""
+                            INSERT INTO beacons (hour_ms, image_id, remote_id, remote_port, connections, interval_mean, interval_sd)
+                            VALUES ($0, $1, $2, $3, $4, $5, $6);
+                            """, tx);
+                        Run(beacon, DayFile.Ms(b.HourUtc), f.Id(b.Image), f.Id(b.RemoteAddress), b.RemotePort, b.Connections, b.IntervalMeanSeconds, b.IntervalStdDevSeconds);
+                        break;
                 }
             }
         }
@@ -195,6 +204,7 @@ public sealed class EventStore : IAsyncDisposable
             watch?.Dispose();
             metric?.Dispose();
             fact?.Dispose();
+            beacon?.Dispose();
         }
     }
 
@@ -225,6 +235,7 @@ public sealed class EventStore : IAsyncDisposable
         WatchEventRow w => w.TimeUtc,
         MinuteMetricRow m => m.MinuteUtc,
         FileFactRow ff => ff.TimeUtc,
+        BeaconRow b => b.HourUtc,
         _ => throw new ArgumentException("unknown row", nameof(row)),
     }).ToLocalTime());
 

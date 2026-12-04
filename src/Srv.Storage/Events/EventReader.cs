@@ -58,6 +58,14 @@ public sealed class EventReader(string dataDir)
             """,
             r => new FileFactRow(DayFile.Utc(r.GetInt64(0)), r.GetString(1), r.GetInt64(2), DayFile.Utc(r.GetInt64(3)), S(r, 4), S(r, 5), S(r, 6), S(r, 7)));
 
+    public IReadOnlyList<BeaconRow> Beacons(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT b.hour_ms, i.text, a.text, b.remote_port, b.connections, b.interval_mean, b.interval_sd
+            FROM beacons b LEFT JOIN strings i ON i.id = b.image_id JOIN strings a ON a.id = b.remote_id
+            WHERE b.hour_ms >= $f AND b.hour_ms < $t ORDER BY b.hour_ms LIMIT $l;
+            """,
+            r => new BeaconRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetDouble(5), r.GetDouble(6)));
+
     private List<T> Query<T>(DateTime fromUtc, DateTime toUtc, int limit, string sql, Func<SqliteDataReader, T> map)
     {
         var result = new List<T>();

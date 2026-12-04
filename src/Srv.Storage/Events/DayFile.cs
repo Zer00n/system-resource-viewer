@@ -99,6 +99,17 @@ internal sealed class DayFile : IDisposable
             sign_status   TEXT,
             PRIMARY KEY (path_id, size, modified_ms)
         );
+
+        CREATE TABLE IF NOT EXISTS beacons (
+            hour_ms       INTEGER NOT NULL,
+            image_id      INTEGER,
+            remote_id     INTEGER NOT NULL,
+            remote_port   INTEGER NOT NULL,
+            connections   INTEGER NOT NULL,
+            interval_mean REAL    NOT NULL,
+            interval_sd   REAL    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_beacons_time ON beacons (hour_ms);
         """;
 
     private readonly SqliteConnection _c;

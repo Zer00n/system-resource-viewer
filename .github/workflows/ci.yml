@@ -278,8 +278,9 @@ jobs:
 
       # Process events (M2-2): a process that lives well under a second is still recorded from ETW,
       # with its start and stop under the same process key, its parent linked, its exit code, and
-      # (shortly after) the SHA-256 of its program file.
-      - name: Process events
+      # (shortly after) the SHA-256 of its program file. Network and DNS (M2-3): the request and the
+      # lookup made here show up in the 5-minute and 1-hour buckets under this PowerShell.
+      - name: Process, network and DNS events
         shell: pwsh
         run: |
           $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
@@ -289,6 +290,9 @@ jobs:
           foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
           Start-Sleep -Seconds 2
           foreach ($i in 1..3) { & cmd.exe /c "exit 7" }
+          # Network and DNS from ETW (M2-3): a lookup and an HTTPS request from this PowerShell.
+          Resolve-DnsName "example.org" -Type A -DnsOnly -ErrorAction SilentlyContinue | Out-Null
+          try { Invoke-WebRequest "https://www.example.com/" -UseBasicParsing -TimeoutSec 15 | Out-Null } catch { Write-Host "request failed: $_" }
           $proc.WaitForExit()
           if ($proc.ExitCode -ne 0) { throw "collector exited with $($proc.ExitCode)" }
 
@@ -318,6 +322,16 @@ jobs:
             $hashed = @($all | Where-Object { $_.sha256 })
             Write-Host "process events: $($all.Count), with SHA-256: $($hashed.Count)"
             if ($hashed.Count -lt 1) { throw "no program file was hashed" }
+
+            $h = @{ "X-Srv-Token" = $token }
+            $flows = Invoke-RestMethod "http://127.0.0.1:5296/api/events/network?hours=1&image=pwsh" -Headers $h
+            Write-Host "pwsh flows: $($flows | Select-Object remoteAddress, remotePort, protocol, outbound, connections, bytesSent, bytesReceived | ConvertTo-Json -Compress)"
+            $https = @($flows | Where-Object { $_.remotePort -eq 443 -and $_.protocol -eq "tcp" })
+            if ($https.Count -lt 1) { throw "the HTTPS request was not recorded in the network buckets" }
+            if (-not ($https | Where-Object { $_.outbound -and $_.connections -ge 1 -and $_.bytesReceived -gt 0 })) { throw "the HTTPS flow lacks the connection or the received bytes" }
+            $lookups = Invoke-RestMethod "http://127.0.0.1:5296/api/events/dns?hours=1" -Headers $h
+            Write-Host "dns: $(($lookups | ForEach-Object { "$([IO.Path]::GetFileName($_.image)) $($_.name) x$($_.count)" }) -join '; ')"
+            if (-not ($lookups | Where-Object { $_.name -eq "example.org" -and $_.image -like "*pwsh*" })) { throw "the DNS lookup of example.org by pwsh was not recorded (T4)" }
           } finally {
             Stop-Process -Id $page.Id -Force -ErrorAction SilentlyContinue
           }

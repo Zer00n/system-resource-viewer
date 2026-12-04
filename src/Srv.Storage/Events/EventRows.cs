@@ -45,3 +45,6 @@ public sealed record MinuteMetricRow(DateTime MinuteUtc, string Image, double Cp
 
 /// <summary>What a program file is: computed once per (path, size, modified time) in the background, stored when known.</summary>
 public sealed record FileFactRow(DateTime TimeUtc, string Path, long Size, DateTime ModifiedUtc, string? Sha256, string? OriginalFileName, string? Signer, string? SignStatus);
+
+/// <summary>Spacing of one program's new connections to one remote end within an hour (beaconing statistics).</summary>
+public sealed record BeaconRow(DateTime HourUtc, string? Image, string RemoteAddress, int RemotePort, int Connections, double IntervalMeanSeconds, double IntervalStdDevSeconds);

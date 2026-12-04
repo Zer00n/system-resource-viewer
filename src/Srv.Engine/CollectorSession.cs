@@ -1,6 +1,7 @@
 using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
+using Srv.Core.Network;
 using Srv.Core.Processes;
 using Srv.Storage;
 using Srv.Storage.Events;
@@ -114,6 +115,52 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                 events.Add(new ProcessEventRow(t.TimeUtc, t.Kind, t.ProcessKey, t.ParentKey, t.ProcessId, t.ParentProcessId, t.Image, t.CommandLine,
                     null, t.SessionId, null, f?.OriginalFileName, f?.Sha256, f?.Signer, f?.SignStatus, "etw", t.ExitCode));
             };
+        }
+
+        // Network in 5-minute buckets and DNS in 1-hour buckets, summed before anything is written;
+        // connection spacing per remote end for the beaconing rule.
+        var flows = FlowAggregator.FiveMinutes();
+        var lookups = DnsAggregator.OneHour();
+        var beacons = new BeaconTracker();
+        using var dns = events is null ? null : new DnsWatcher(processes, lookups.Add);
+        if (events is not null)
+        {
+            etw.Network += e =>
+            {
+                flows.Add(e);
+                if (e.Connect == true)
+                {
+                    beacons.Connected(e.TimeUtc, e.Image, e.RemoteAddress, e.RemotePort);
+                }
+            };
+            if (dns!.Start() is { } dnsProblem)
+            {
+                Console.Error.WriteLine(dnsProblem);
+            }
+        }
+
+        void SaveNetwork(bool all)
+        {
+            if (events is null)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            foreach (var f in flows.TakeFinished(now, all))
+            {
+                events.Add(new NetFlowRow(f.BucketUtc, f.Image, f.RemoteAddress, f.RemotePort, f.Protocol, f.Outbound, f.Connections, f.Sent, f.Received));
+            }
+
+            foreach (var d in lookups.TakeFinished(now, all))
+            {
+                events.Add(new DnsRow(d.BucketUtc, d.Image, d.Name, d.Status, d.Count));
+            }
+
+            foreach (var b in beacons.TakeFinished(now, all))
+            {
+                events.Add(new BeaconRow(b.HourUtc, b.Image, b.RemoteAddress, b.RemotePort, b.Connections, b.IntervalMeanSeconds, b.IntervalStdDevSeconds));
+            }
         }
 
         // Session boundaries from the System log, and what was already running before collection began.
@@ -267,6 +314,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                     }
                 }
 
+                SaveNetwork(all: false);
                 isWarmup = false;
                 Update(s => s with
                 {
@@ -285,6 +333,8 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         }
         finally
         {
+            // Stopping: write the buckets still open, partial as they are.
+            SaveNetwork(all: true);
             _etw = null;
             sysmon?.Dispose();
             jsonl?.Dispose();
