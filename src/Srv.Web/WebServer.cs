@@ -157,6 +157,11 @@ public static class WebServer
                 ? Results.Ok(reports.Network(from, to, Int(r, "top", 20, 1, 100), Int(r, "dest", 8, 1, 50)))
                 : problem);
 
+        // Machine sessions (boot / sleep / shutdown), sign-ins and processes backfilled at collection start.
+        var sessions = new SessionStore(options.DataDir);
+        api.MapGet("/sessions", (HttpRequest r) =>
+            Range(r, out var from, out var to, out var problem) ? Results.Ok(sessions.Read(from, to)) : problem);
+
         var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
