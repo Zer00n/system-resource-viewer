@@ -61,7 +61,12 @@ internal sealed partial class WindowsInventory : IInventorySource
 
         Add(InventoryKind.Startup, l => Startup(l, users));
         Add(InventoryKind.Winlogon, l => Winlogon(l, users));
-        Add(InventoryKind.Ifeo, Ifeo);
+        Add(InventoryKind.Ifeo, l =>
+        {
+            Ifeo(l);
+            FileTypeHijacks(l);
+        });
+        Add(InventoryKind.SystemHook, SystemHooks);
         Add(InventoryKind.Wmi, Wmi);
         Add(InventoryKind.AppxStartup, l => AppxStartup(l, users));
         Add(InventoryKind.ShellExtension, l => ShellExtensions(l, users));

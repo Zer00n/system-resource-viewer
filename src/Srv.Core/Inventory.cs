@@ -48,12 +48,19 @@ public static class InventoryKind
     /// <summary>A folder in the PATH variable (programs there are found by name).</summary>
     public const string PathDir = "path";
 
+    /// <summary>
+    /// Other places Windows loads a program or DLL from: BootExecute, Active Setup, Winlogon helpers,
+    /// credential providers, Group Policy extensions, LSA packages, print monitors, network providers,
+    /// AppInit_DLLs, font drivers.
+    /// </summary>
+    public const string SystemHook = "system_hook";
+
     public static readonly IReadOnlyList<string> All =
-        [Software, Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir];
+        [Software, Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir, SystemHook];
 
     /// <summary>Kinds that make something run by themselves (everything but installed software).</summary>
     public static readonly IReadOnlyList<string> Persistence =
-        [Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir];
+        [Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir, SystemHook];
 
     /// <summary>Persistence kinds whose target is not a program file (folders, exclusions, packages).</summary>
     public static readonly IReadOnlyList<string> WithoutProgram = [DefenderExclusion, AppxStartup, PathDir];

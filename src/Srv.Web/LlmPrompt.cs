@@ -194,6 +194,7 @@ public static partial class LlmPrompt
         InventoryKind.UrlProtocol => "URL 协议",
         InventoryKind.Firewall => "防火墙规则",
         InventoryKind.PathDir => "PATH 目录",
+        InventoryKind.SystemHook => "系统挂接点",
         _ => kind,
     };
 

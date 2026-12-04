@@ -581,7 +581,7 @@ jobs:
             if ($gone.Count -ne 1 -or -not $gone[0].removedUtc) { throw "deleted service must be kept as removed" }
 
             # M3-5: compare with Sysinternals autorunsc (downloaded here, never shipped).
-            ./build/autoruns-compare.ps1 -Base $base -Token $token -ReportOnly
+            ./build/autoruns-compare.ps1 -Base $base -Token $token
             if ($LASTEXITCODE -ne 0) { throw "autoruns comparison failed" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

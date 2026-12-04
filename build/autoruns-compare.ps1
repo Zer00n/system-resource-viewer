@@ -9,7 +9,7 @@
   matches when its image path is one of our targets or paths, or when its name is the name or the
   last part of the key of one of our items.
 
-  Exits 1 when a P0 category (logon, services, drivers, scheduled tasks, Winlogon, image hijacks)
+  Exits 1 when a P0 category (logon, services, drivers, scheduled tasks, Winlogon, image hijacks, boot execute)
   has entries we miss, unless -ReportOnly.
 #>
 param(
@@ -58,7 +58,7 @@ foreach ($i in $ours) {
 }
 Write-Host "ours: $($ours.Count) items, $($paths.Count) paths"
 
-$p0 = @("Logon", "Services", "Drivers", "Scheduled Tasks", "Winlogon", "Image Hijacks")
+$p0 = @("Logon", "Services", "Drivers", "Scheduled Tasks", "Winlogon", "Image Hijacks", "Boot Execute")
 $missing = @()
 $byCategory = @{}
 foreach ($r in $rows) {

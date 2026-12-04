@@ -276,6 +276,11 @@ ORDER BY mb DESC LIMIT 10;
 | URL 协议 | 标了 URL Protocol 的类和点链接时运行的命令 |
 | 防火墙规则 | 指定了程序的规则，含允许或阻止、方向、协议和端口 |
 | PATH 目录 | 系统和每个用户 PATH 里的目录；系统 PATH 里不需要管理员权限就能改的目录会标出来 |
+| 系统挂接点 | BootExecute、Active Setup、远程桌面会话程序、Winlogon 其他挂接（VmApplet、Notify、备用外壳、组策略扩展）、凭据提供程序、LSA 包、打印监视器、网络提供程序、AppInit_DLLs、字体驱动 |
+
+映像劫持里还包括打开 exe、bat、cmd、scr 等文件时运行的命令，不是让文件自己运行的会标出来。
+
+开发时用 Sysinternals 的 autorunsc 对照（`build/autoruns-compare.ps1`，只在 CI 里下载，不随程序发布）：autorunsc 在登录、服务、驱动、计划任务、Winlogon、映像劫持、开机执行这几类里列出的每一项，本程序都必须找到，否则 CI 失败；其他类别（解码器、Winsock、Known DLLs 等）只出报告。
 
 计划任务还会和任务缓存（`TaskCache\Tree`）对比：缓存里没有安全描述符的任务在任务计划程序里看不到，标为“被隐藏”；只在缓存里、没有任务文件的也会列出来。
 

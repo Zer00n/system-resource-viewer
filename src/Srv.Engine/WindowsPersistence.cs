@@ -116,21 +116,74 @@ internal sealed partial class WindowsInventory
 
             foreach (var type in new[] { "*", "AllFilesystemObjects", "Directory", @"Directory\Background", "Drive", "Folder" })
             {
-                using var handlers = classes.OpenSubKey(type + @"\shellex\ContextMenuHandlers");
-                foreach (var name in handlers?.GetSubKeyNames() ?? [])
+                foreach (var (handler, what) in new[] { ("ContextMenuHandlers", "右键菜单"), ("PropertySheetHandlers", "属性页"), ("DragDropHandlers", "拖放"), ("CopyHookHandlers", "复制挂钩"), ("ColumnHandlers", "列") })
                 {
-                    using var h = handlers!.OpenSubKey(name);
-                    var clsid = (h?.GetValue(null) as string)?.Trim() is { Length: > 0 } v && v.StartsWith('{') ? v : name.StartsWith('{') ? name : null;
-                    if (clsid is null)
+                    using var handlers = classes.OpenSubKey(type + @"\shellex\" + handler);
+                    foreach (var name in handlers?.GetSubKeyNames() ?? [])
                     {
-                        continue;
-                    }
+                        using var h = handlers!.OpenSubKey(name);
+                        var clsid = (h?.GetValue(null) as string)?.Trim() is { Length: > 0 } v && v.StartsWith('{') ? v : name.StartsWith('{') ? name : null;
+                        if (clsid is null)
+                        {
+                            continue;
+                        }
 
-                    var server = ComServer(clsid);
-                    list.Add(new InventoryItem(InventoryKind.ShellExtension, $@"{label}\{type}\{name}", name, server, $"右键菜单（{type}） | {clsid}", null, null)
+                        var server = ComServer(clsid);
+                        var key = handler == "ContextMenuHandlers" ? $@"{label}\{type}\{name}" : $@"{label}\{type}\{handler}\{name}";
+                        list.Add(new InventoryItem(InventoryKind.ShellExtension, key, name, server, $"{what}（{type}） | {clsid}", null, null)
+                        {
+                            Enabled = server is not null,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Explorer-wide hooks: icon overlays, shell service objects, execute hooks, browser helper objects.
+        foreach (var (view, label) in new[] { (RegistryView.Registry64, "HKLM"), (RegistryView.Registry32, "HKLM32") })
+        {
+            using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            void Clsid(string place, string what, string name, string? clsid)
+            {
+                if (clsid is not { Length: > 0 } || !clsid.StartsWith('{'))
+                {
+                    return;
+                }
+
+                var server = ComServer(clsid);
+                list.Add(new InventoryItem(InventoryKind.ShellExtension, $@"{label}\{place}\{name}", name.Trim(), server, $"{what} | {clsid}", null, null) { Enabled = server is not null });
+            }
+
+            foreach (var (place, what, subkeys) in new[]
+            {
+                (@"Explorer\ShellIconOverlayIdentifiers", "图标叠加", true),
+                (@"Explorer\Browser Helper Objects", "浏览器辅助对象", true),
+                (@"Explorer\ShellServiceObjects", "外壳服务对象", true),
+                ("ShellServiceObjectDelayLoad", "外壳服务对象", false),
+                (@"Explorer\ShellExecuteHooks", "ShellExecute 挂钩", false),
+                (@"Explorer\SharedTaskScheduler", "共享任务调度", false),
+            })
+            {
+                using var k = hklm.OpenSubKey(Cv + @"\" + place);
+                if (k is null)
+                {
+                    continue;
+                }
+
+                if (subkeys)
+                {
+                    foreach (var n in k.GetSubKeyNames())
                     {
-                        Enabled = server is not null,
-                    });
+                        using var c = k.OpenSubKey(n);
+                        Clsid(place, what, n, n.StartsWith('{') ? n : c?.GetValue(null) as string);
+                    }
+                }
+                else
+                {
+                    foreach (var n in k.GetValueNames().Where(n => n.Length > 0))
+                    {
+                        Clsid(place, what, n, n.StartsWith('{') ? n : k.GetValue(n) as string);
+                    }
                 }
             }
         }

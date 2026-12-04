@@ -17,7 +17,7 @@
   const head = /** @type {HTMLElement} */ (el('apps-table').querySelector('thead'));
   const meta = el('apps-meta');
   const search = /** @type {HTMLInputElement} */ (el('apps-search'));
-  const KIND = /** @type {Record<string, string>} */ ({ service: '服务', driver: '驱动', task: '计划任务', startup: '启动项', winlogon: '登录外壳', ifeo: '映像劫持', defender_exclusion: 'Defender 排除项', wmi: 'WMI 订阅', appx_startup: '应用启动任务', shell_ext: '右键菜单扩展', com: 'COM 组件', url_protocol: 'URL 协议', firewall: '防火墙规则', path: 'PATH 目录' });
+  const KIND = /** @type {Record<string, string>} */ ({ service: '服务', driver: '驱动', task: '计划任务', startup: '启动项', winlogon: '登录外壳', ifeo: '映像劫持', defender_exclusion: 'Defender 排除项', wmi: 'WMI 订阅', appx_startup: '应用启动任务', shell_ext: '右键菜单扩展', com: 'COM 组件', url_protocol: 'URL 协议', firewall: '防火墙规则', path: 'PATH 目录', system_hook: '系统挂接点' });
   const ORIGIN = /** @type {Record<string, string>} */ ({ installed: '安装的', portable: '绿色软件', unknown: '来路不明', system: 'Windows' });
   const SOURCE = /** @type {Record<string, string>} */ ({ first_seen: '本程序发现', msi_event: '安装日志', key_write_time: '注册表写入', install_date: '安装程序记录', dir_created: '目录创建' });
   const CONF = /** @type {Record<string, string>} */ ({ high: '可信', medium: '较可信', low: '仅供参考' });
