@@ -1,0 +1,74 @@
+name: Release
+
+# Every push to main publishes a release with one self-contained exe (no .NET install needed).
+# Pushing a tag such as v1.2.0 releases that version instead.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") { $version = $env:GITHUB_REF_NAME.TrimStart("v") }
+          else { $version = "1.0.$env:GITHUB_RUN_NUMBER" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+          Write-Host "version $version"
+
+      - name: Unit tests
+        run: dotnet test tests/Srv.Core.Tests -c Release
+
+      - name: Publish single-file exe
+        run: >
+          dotnet publish src/Srv.Collector -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None -p:Version=${{ steps.v.outputs.version }} -o publish
+
+      - name: Run the exe alone in an empty folder
+        shell: pwsh
+        run: ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "${{ steps.v.outputs.version }}"
+
+      - name: Create the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          New-Item dist -ItemType Directory | Out-Null
+          $name = "SystemResourceViewer-$env:VERSION-win-x64.exe"
+          Copy-Item publish/srv-collector.exe "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content "dist/$name.sha256" "$hash  $name" -NoNewline
+          $notes = @"
+          下载 ``$name``，放在任意文件夹里双击运行即可，不需要安装 .NET。右键“以管理员身份运行”才能采集。
+
+          SHA-256: ``$hash``
+          "@
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            gh release create $env:TAG "dist/$name" "dist/$name.sha256" --title "v$env:VERSION" --notes $notes --generate-notes
+          } else {
+            gh release create $env:TAG "dist/$name" "dist/$name.sha256" --title "v$env:VERSION" --notes $notes --generate-notes --target $env:GITHUB_SHA
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

@@ -47,6 +47,20 @@ internal sealed partial class ProcessInfoCache
 
     public void OnStop(int pid) => _byPid.TryRemove(pid, out _);
 
+    public int Count => _byPid.Count;
+
+    /// <summary>Forgets processes that are no longer running (a missed stop event would otherwise keep them forever).</summary>
+    public void Prune(IReadOnlySet<int> alive)
+    {
+        foreach (var pid in _byPid.Keys)
+        {
+            if (!alive.Contains(pid))
+            {
+                _byPid.TryRemove(pid, out _);
+            }
+        }
+    }
+
     /// <param name="fromEvent">Image name TraceEvent attached to the event, used if nothing better is known.</param>
     public ProcessRef Get(int pid, string? fromEvent)
     {

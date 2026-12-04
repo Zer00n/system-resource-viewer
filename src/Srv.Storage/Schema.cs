@@ -112,6 +112,38 @@ internal static class Schema
             last_utc      TEXT    NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ix_dns_queries_window ON dns_queries (window_id);
+
+        -- Whole-machine CPU, memory, GPU and network per window, plus this program's own footprint.
+        CREATE TABLE IF NOT EXISTS system_usage (
+            window_id               INTEGER PRIMARY KEY REFERENCES windows (id),
+            cpu_percent             REAL,
+            memory_used_bytes       INTEGER NOT NULL,
+            memory_total_bytes      INTEGER NOT NULL,
+            gpu_percent             REAL,
+            net_sent_bytes          INTEGER NOT NULL DEFAULT 0,
+            net_recv_bytes          INTEGER NOT NULL DEFAULT 0,
+            self_private_bytes      INTEGER,
+            self_working_set_bytes  INTEGER,
+            file_names              INTEGER
+        );
+
+        -- Programs using the most CPU, memory, GPU or network in a window (processes of one program summed).
+        -- cpu_percent is a share of the whole machine; working_set_bytes is the private working set.
+        CREATE TABLE IF NOT EXISTS process_resources (
+            window_id          INTEGER NOT NULL REFERENCES windows (id),
+            process_name       TEXT    NOT NULL,
+            process_path       TEXT,
+            processes          INTEGER NOT NULL,
+            cpu_percent        REAL    NOT NULL,
+            cpu_seconds        REAL    NOT NULL,
+            working_set_bytes  INTEGER NOT NULL,
+            private_bytes      INTEGER NOT NULL,
+            gpu_percent        REAL,
+            gpu_memory_bytes   INTEGER,
+            net_sent_bytes     INTEGER NOT NULL DEFAULT 0,
+            net_recv_bytes     INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS ix_process_resources_window ON process_resources (window_id);
         """;
 
     public static void Apply(SqliteConnection connection)

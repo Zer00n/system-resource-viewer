@@ -67,13 +67,25 @@
       : `${r.programCount} 个程序，${r.destinationCount} 个目的地，网络连接 ${r.connections} 次，DNS 查询 ${r.lookups} 次。名字来自程序自己的 DNS 查询，没有查询过的只显示 IP。`;
 
     if (view === 'program') {
-      head.innerHTML = '<tr><th>程序</th><th class="num">连接</th><th class="num">DNS</th><th>主要目的地</th></tr>';
-      body.innerHTML = r.programs.map((p) => `<tr>
-          <td title="${esc(p.processPath)}"><b>${esc(p.processName)}</b><div class="path">${esc(p.processPath)}</div></td>
+      // @ts-ignore set by programs.js
+      const profile = (/** @type {string} */ path) => window.srvProfile?.(path);
+      // @ts-ignore set by programs.js
+      const tags = (/** @type {string} */ path) => window.srvTags?.(path) || '';
+      const line = (/** @type {NetProgram} */ p, /** @type {string} */ cls) => `<tr class="${cls}${profile(p.processPath)?.mark === 'suspicious' ? ' suspicious' : ''}">
+          <td title="${esc(p.processPath)}"><b>${esc(p.processName)}</b>${tags(p.processPath)}<div class="path">${esc(p.processPath)}</div></td>
           <td class="num">${p.connections}</td>
           <td class="num">${p.lookups}</td>
           <td><ul class="dests">${p.destinations.map(destLine).join('')}</ul>${p.destinationCount > p.destinations.length ? `<span class="hint">另有 ${p.destinationCount - p.destinations.length} 个</span>` : ''}</td>
-        </tr>`).join('');
+        </tr>`;
+      const known = r.programs.filter((p) => profile(p.processPath)?.mark === 'known');
+      head.innerHTML = '<tr><th>程序</th><th class="num">连接</th><th class="num">DNS</th><th>主要目的地</th></tr>';
+      body.innerHTML = r.programs.filter((p) => !known.includes(p)).map((p) => line(p, '')).join('')
+        + (known.length === 0 ? '' : `<tr class="known-toggle"><td colspan="4"><a href="#">已知程序 ${known.length} 个，已折叠（点此展开）</a></td></tr>`
+          + known.map((p) => line(p, 'known-row')).join(''));
+      body.querySelector('.known-toggle a')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        body.classList.toggle('show-known');
+      });
     } else {
       head.innerHTML = '<tr><th>目的地</th><th>端口</th><th class="num">连接</th><th class="num">DNS</th><th>程序</th><th>最近</th></tr>';
       body.innerHTML = r.destinations.map((d) => `<tr>
@@ -109,6 +121,8 @@
     // @ts-ignore set by app.js
     load(window.srvSelectedRange());
   }));
+
+  document.addEventListener('srv:programs', draw);
 
   // @ts-ignore read by app.js
   window.srvNetwork = load;

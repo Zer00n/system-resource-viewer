@@ -17,6 +17,9 @@ public sealed record CollectorStatus(
     int? FileNamesKnown,
     string? LastError)
 {
+    /// <summary>Processes in the collector's pid table.</summary>
+    public int? ProcessesKnown { get; init; }
+
     public static CollectorStatus Idle(bool isAdmin) =>
         new(false, isAdmin, true, null, 0, null, null, 0, null, null);
 
@@ -39,4 +42,10 @@ public interface ICollectorControl
     /// ends this process. Returns null when the new process was started, else a message.
     /// </summary>
     Task<string?> RelaunchElevatedAsync();
+
+    /// <summary>
+    /// Shrinks the collector's file-name table: 1 drops the older generation, 2 drops everything and
+    /// re-learns the names of open files. Does nothing when not collecting.
+    /// </summary>
+    Task TrimAsync(int level) => Task.CompletedTask;
 }

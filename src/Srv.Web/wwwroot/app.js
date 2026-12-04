@@ -120,6 +120,10 @@ async function loadSummary(r) {
     if (window.srvNetwork) window.srvNetwork(r);
     // @ts-ignore set by inventory.js
     if (window.srvInventory) window.srvInventory(r);
+    // @ts-ignore set by resources.js
+    if (window.srvResources) window.srvResources(r);
+    // @ts-ignore set by programs.js
+    if (window.srvPrograms) window.srvPrograms(r);
   } catch (e) {
     status(String(e instanceof Error ? e.message : e), true);
   }
@@ -230,7 +234,9 @@ function drawTop() {
   $('top-title').textContent = state.layer === 'disk' ? '谁在读写硬盘' : '谁在读写文件（含缓存命中）';
   const muted = css('--muted');
   const line = css('--line');
-  const names = programs.map((p) => p.processName + (p.label ? ` [${p.label}]` : ''));
+  // @ts-ignore set by programs.js
+  const suspicious = (/** @type {Program} */ p) => window.srvProfile?.(p.processPath)?.mark === 'suspicious';
+  const names = programs.map((p) => (suspicious(p) ? '[可疑] ' : '') + p.processName + (p.label ? ` [${p.label}]` : ''));
   topChart.setOption({
     animation: false,
     grid: { left: 8, right: 24, top: 24, bottom: 8, containLabel: true },
@@ -276,15 +282,24 @@ topChart.on('click', (/** @type {any} */ e) => {
   showDetail(programs[e.dataIndex], state.layer === 'disk' ? r.disk.totalBytes : r.file.totalBytes);
 });
 
+/** @type {{p:Program, total:number}|null} */
+let detailShown = null;
+
 /** @param {Program|undefined} p @param {number} layerTotal */
 function showDetail(p, layerTotal) {
   if (!p) return;
+  detailShown = { p, total: layerTotal };
+  // @ts-ignore set by programs.js
+  const profile = window.srvProgramFacts?.(p.processPath) || '';
+  // @ts-ignore set by programs.js
+  const marks = window.srvMarkButtons?.(p.processPath) || '';
   const share = layerTotal > 0 ? `，占 ${(100 * p.totalBytes / layerTotal).toFixed(0)}%` : '';
   const via = p.viaKernelBytes > 0 ? `，其中 ${bytes(p.viaKernelBytes)} 由系统延迟写入` : '';
   const dirs = p.topDirectories.map((d) => `└ ${esc(d.directory)}　${bytes(d.bytes)}`).join('<br>');
   $('top-detail').innerHTML =
     `<b>${esc(p.processName)}</b>${p.label ? ` [${esc(p.label)}]` : ''}：读 ${bytes(p.readBytes)}，写 ${bytes(p.writeBytes)}${share}${via}<br>`
     + (p.processPath ? `${esc(p.processPath)}<br>` : '')
+    + (profile ? `${profile} ${marks}<br>` : '')
     + dirs;
 }
 
@@ -298,8 +313,17 @@ function drawAway(away) {
   ol.innerHTML = away.slice().reverse().map((a, i) => {
     const from = new Date(a.report.startUtc);
     const to = new Date(a.report.endUtc);
-    return `<li data-i="${away.length - 1 - i}"><div class="when">${rangeText(from, to)}</div><div class="sum">${esc(a.summary)}</div></li>`;
+    return `<li data-i="${away.length - 1 - i}"><div class="when">${rangeText(from, to)} <a href="#" class="export-link" data-i="${away.length - 1 - i}">导出</a></div><div class="sum">${esc(a.summary)}</div></li>`;
   }).join('');
+  ol.querySelectorAll('a.export-link').forEach((link) => link.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const a = away[Number(link.getAttribute('data-i'))].report;
+    const from = new Date(a.startUtc);
+    const to = new Date(a.endUtc);
+    // @ts-ignore set by export.js
+    window.srvExport?.({ from, to, title: `离开期间 ${rangeText(from, to)}` });
+  }));
   ol.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
     const a = away[Number(li.getAttribute('data-i'))].report;
     ol.querySelectorAll('li').forEach((x) => x.classList.toggle('on', x === li));
@@ -320,15 +344,29 @@ function drawStarts() {
   // Programs started once first: a browser's hundred child processes should not hide the one scheduled task.
   const rows = [...groups.values()].sort((a, b) =>
     (a.count > 1 ? 1 : 0) - (b.count > 1 ? 1 : 0) || Date.parse(a.first.timeUtc) - Date.parse(b.first.timeUtc));
+  // @ts-ignore set by programs.js
+  const profile = (/** @type {string} */ path) => window.srvProfile?.(path);
+  // @ts-ignore set by programs.js
+  const tags = (/** @type {string} */ path) => window.srvTags?.(path) || '';
+  const known = rows.filter((g) => profile(g.first.processPath)?.mark === 'known');
+  const rest = rows.filter((g) => profile(g.first.processPath)?.mark !== 'known');
+  const line = (/** @type {{first:Start, count:number}} */ { first: s, count }, /** @type {string} */ cls) => `<tr class="${cls}${profile(s.processPath)?.mark === 'suspicious' ? ' suspicious' : ''}">
+        <td>${hm(new Date(s.timeUtc))}</td>
+        <td title="${esc(s.commandLine || '')}">${esc(s.processName)}${tags(s.processPath)}</td>
+        <td class="num">${count}</td>
+        <td>${s.parentPath ? esc(fileName(s.parentPath)) : ''}</td>
+        <td class="path">${esc(s.processPath)}</td></tr>`;
   const tbody = /** @type {HTMLElement} */ ($('starts').querySelector('tbody'));
   tbody.innerHTML = rows.length === 0
     ? '<tr><td colspan="5" class="path">没有记录到进程启动（需要 Sysmon）。</td></tr>'
-    : rows.slice(0, 200).map(({ first: s, count }) => `<tr>
-        <td>${hm(new Date(s.timeUtc))}</td>
-        <td title="${esc(s.commandLine || '')}">${esc(s.processName)}</td>
-        <td class="num">${count}</td>
-        <td>${s.parentPath ? esc(fileName(s.parentPath)) : ''}</td>
-        <td class="path">${esc(s.processPath)}</td></tr>`).join('');
+    : rest.slice(0, 200).map((g) => line(g, '')).join('')
+      + (known.length === 0 ? '' : `<tr class="known-toggle"><td colspan="5"><a href="#">已知程序 ${known.length} 种，已折叠（点此展开）</a></td></tr>`
+        + known.slice(0, 200).map((g) => line(g, 'known-row')).join(''));
+  const toggle = tbody.querySelector('.known-toggle a');
+  toggle?.addEventListener('click', (e) => {
+    e.preventDefault();
+    tbody.classList.toggle('show-known');
+  });
 
   const net = r.sysmonCounts['3'] || 0;
   const dns = r.sysmonCounts['22'] || 0;
@@ -341,7 +379,9 @@ document.querySelectorAll('#ranges button').forEach((b) => b.addEventListener('c
   document.querySelectorAll('#ranges button').forEach((x) => x.classList.toggle('on', x === b));
   state.hours = Number(b.getAttribute('data-hours'));
   state.zoom = null;
-  loadAll();
+  fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
+
+loadAll();
 }));
 
 document.querySelectorAll('#layer button').forEach((b) => b.addEventListener('click', () => {
@@ -352,7 +392,9 @@ document.querySelectorAll('#layer button').forEach((b) => b.addEventListener('cl
 
 $('away-minutes').addEventListener('change', (e) => {
   const v = Number(/** @type {HTMLInputElement} */ (e.target).value);
-  if (v >= 1) { state.awayMinutes = v; loadAll(); }
+  if (v >= 1) { state.awayMinutes = v; fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
+
+loadAll(); }
 });
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => loadAll());
@@ -364,14 +406,26 @@ window.setInterval(() => {
   tick++;
   // @ts-ignore set by collector.js
   const live = Boolean(window.srvCollecting);
-  if ((live || tick % 3 === 0) && /** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) loadAll();
+  if ((live || tick % 3 === 0) && /** @type {HTMLInputElement} */ ($('auto')).checked && !state.zoom && !document.hidden) fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
+
+loadAll();
 }, 10000);
+
+// Marks changed: redraw what shows them.
+document.addEventListener('srv:programs', () => {
+  drawStarts();
+  if (detailShown) showDetail(detailShown.p, detailShown.total);
+});
 
 /** Reload now (collector.js calls this when collection starts or stops). */
 // @ts-ignore
-window.srvReload = () => { if (!state.zoom) loadAll(); };
+window.srvReload = () => { if (!state.zoom) fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
+
+loadAll(); };
 
 /** The range the page is showing: the chart selection, else the whole loaded range. */
 window.srvSelectedRange = () => state.zoom ?? state.range;
+
+fetch('api/info', { credentials: 'same-origin' }).then((r) => r.json()).then((i) => { $('version').textContent = `· 版本 ${i.version}`; }).catch(() => {});
 
 loadAll();

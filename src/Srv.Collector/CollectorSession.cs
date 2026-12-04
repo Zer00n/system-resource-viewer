@@ -14,6 +14,10 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
 {
     private readonly object _gate = new();
     private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator());
+    private EtwDiskCollector? _etw;
+
+    /// <summary>Shrinks the file-name table (see <see cref="EtwDiskCollector.Trim"/>). No-op when not running.</summary>
+    public void Trim(int level) => _etw?.Trim(level);
 
     public CollectorStatus Status
     {
@@ -58,8 +62,12 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
         var labeler = new ServiceLabeler(TimeSpan.FromSeconds(30));
         var sysmonWindow = new SysmonWindow();
 
-        using var etw = new EtwDiskCollector(aggregator, processes, files);
+        var net = new NetCounter();
+        using var etw = new EtwDiskCollector(aggregator, processes, files, net);
         etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
+        _etw = etw;
+        using var sampler = new WindowsResourceSampler();
+        var tracker = new ResourceTracker(Environment.ProcessorCount);
 
         SysmonWatcher? sysmon = null;
         var sysmonProblem = options.Sysmon ? SysmonWatcher.Probe(options.SysmonChannel) : "disabled by --no-sysmon";
@@ -107,6 +115,8 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
         aggregator.Flush(); // discard events from session start-up
+        net.Flush();
+        TrySample(sampler, tracker, processes, net, files);
         var isWarmup = true;
         var awayThreshold = TimeSpan.FromMinutes(options.AwayMinutes);
         DateTime? awaySinceUtc = null;
@@ -115,11 +125,15 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
             while (await timer.WaitForNextTickAsync(ct))
             {
                 var report = aggregator.Flush(labeler);
+                var resources = TrySample(sampler, tracker, processes, net, files);
                 var context = new ReportContext(
                     IdleDetector.UserIdle(),
                     sysmonWindow.Flush(),
                     SysmonAvailable: sysmon is not null,
-                    etw.EventsLost);
+                    etw.EventsLost)
+                {
+                    Resources = resources,
+                };
 
                 if (echoWindows)
                 {
@@ -169,6 +183,9 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
                             sysmon = context.Sysmon,
                             etwEventsLost = context.EtwEventsLost,
                             fileNamesKnown = files.NameCount,
+                            processesKnown = processes.Count,
+                            cpuPercent = resources?.CpuPercent,
+                            selfPrivateBytes = resources?.SelfPrivateBytes,
                             lastRundownNames = etw.LastRundownNames,
                             isWarmup,
                         },
@@ -183,6 +200,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
                     LastWindowEndUtc = report.EndUtc,
                     EtwEventsLost = context.EtwEventsLost,
                     FileNamesKnown = files.NameCount,
+                    ProcessesKnown = processes.Count,
                     LastError = writeError,
                 });
             }
@@ -193,6 +211,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
         }
         finally
         {
+            _etw = null;
             sysmon?.Dispose();
             jsonl?.Dispose();
             Update(s => s with { Running = false });
@@ -207,6 +226,41 @@ internal sealed class CollectorSession(Options options, bool echoWindows)
         }
 
         Console.WriteLine("Collection stopped.");
+    }
+
+    /// <summary>
+    /// CPU/memory/GPU snapshot for the window that just ended, plus this program's own footprint.
+    /// A failure here must not stop disk collection, so it only costs this window's resource data.
+    /// </summary>
+    private static ResourceReport? TrySample(WindowsResourceSampler sampler, ResourceTracker tracker, ProcessInfoCache processes, NetCounter net, FileTable files)
+    {
+        try
+        {
+            var sample = sampler.Sample();
+            processes.Prune(sample.Processes.Select(p => p.ProcessId).ToHashSet());
+            var report = tracker.Next(sample, (pid, name) =>
+            {
+                var p = processes.Get(pid, name);
+                return (p.Name.Length > 0 ? p.Name : name, p.Path);
+            }, net.Flush());
+            if (report is null)
+            {
+                return null;
+            }
+
+            using var me = System.Diagnostics.Process.GetCurrentProcess();
+            return report with
+            {
+                SelfPrivateBytes = me.PrivateMemorySize64,
+                SelfWorkingSetBytes = me.WorkingSet64,
+                FileNames = files.NameCount,
+            };
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or OutOfMemoryException or ArgumentException)
+        {
+            Console.Error.WriteLine($"Resource sample failed: {e.Message}");
+            return null;
+        }
     }
 
     /// <summary>The user just came back: summarize the period they were away from the database.</summary>

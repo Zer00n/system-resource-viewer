@@ -8,7 +8,11 @@ public sealed record ReportContext(
     TimeSpan? UserIdle,
     SysmonSummary Sysmon,
     bool SysmonAvailable,
-    long EtwEventsLost);
+    long EtwEventsLost)
+{
+    /// <summary>CPU, memory, GPU and network use in the same window, when sampled.</summary>
+    public ResourceReport? Resources { get; init; }
+}
 
 /// <summary>Renders one window as plain text for the console.</summary>
 public static class ConsoleReportFormatter

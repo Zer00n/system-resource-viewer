@@ -93,14 +93,24 @@ internal static class AppCommand
         };
 
         var host = new CollectorHost(Options.ForApp(dataDir), dataDir, port, quit);
+        var token = Srv.Web.WebServer.LoadOrCreateToken(dataDir);
+        var loginUrl = new WebOptions(dataDir, port, token).LoginUrl;
+
+        // Tray icon: its notifications carry the alerts; "退出" in its menu quits like Ctrl+C.
+        using var tray = OperatingSystem.IsWindows() ? new TrayNotifier(loginUrl, () => quit.Cancel()) : null;
+        tray?.Start();
+
         var options = new WebOptions(
             dataDir,
             port,
-            Srv.Web.WebServer.LoadOrCreateToken(dataDir),
+            token,
             Collector: host,
             Sysmon: OperatingSystem.IsWindows() ? new WindowsSysmonControl(SysmonWatcher.DefaultChannel) : null,
             Inventory: OperatingSystem.IsWindows() ? new WindowsInventory() : null,
-            InventoryEvery: TimeSpan.FromMinutes(30));
+            InventoryEvery: TimeSpan.FromMinutes(30),
+            Notifier: tray,
+            Inspector: OperatingSystem.IsWindows() ? new WindowsProgramInspector() : null,
+            MonitorEvery: TimeSpan.FromMinutes(1));
         await using var app = Srv.Web.WebServer.Build(options);
         try
         {
@@ -116,7 +126,9 @@ internal static class AppCommand
         Console.WriteLine(host.Status.IsAdmin
             ? "Running as administrator: press 采集 on the page to start collecting."
             : "Browse mode (not administrator). The page can restart the program as administrator to collect.");
-        Console.WriteLine("Close this window or press Ctrl+C to quit.");
+        Console.WriteLine(tray?.Available == true
+            ? "Close this window, press Ctrl+C or use 退出 in the tray icon's menu to quit."
+            : "Close this window or press Ctrl+C to quit.");
         Console.WriteLine();
 
         if (browser)
@@ -232,6 +244,12 @@ internal static class AppCommand
             {
                 _gate.Release();
             }
+        }
+
+        public Task TrimAsync(int level)
+        {
+            _session.Trim(level);
+            return Task.CompletedTask;
         }
 
         public Task<string?> RelaunchElevatedAsync()

@@ -15,10 +15,10 @@ namespace Srv.Web;
 public static partial class LlmPrompt
 {
     public const string DefaultSystemPrompt = """
-        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、新启动的进程，以及每个程序的网络连接和 DNS 查询（连了哪些域名或地址），还有期间系统新增或变更的软件、服务、驱动、计划任务和启动项。下面会给出某个时段的汇总数据。
+        你是一名 Windows 系统分析助手。用户在电脑上运行了一个采集器，记录了每个程序的硬盘读写、读写最多的目录、CPU/内存/GPU 占用和网络流量、新启动的进程，以及每个程序的网络连接和 DNS 查询（连了哪些域名或地址），还有期间系统新增或变更的软件、服务、驱动、计划任务和启动项。程序后面可能注明数字签名情况和用户自己的标记（已知/可疑）。下面会给出某个时段的汇总数据。
 
         请用中文回答，按下面的顺序：
-        1. 一句话结论：这段时间硬盘主要在忙什么。
+        1. 一句话结论：这段时间硬盘（以及 CPU、风扇、网络，如果数据显示它们也很忙）主要在忙什么。
         2. 主要来源：逐个说明占比较大的程序是什么软件、它在那些目录里大概在做什么（同步、缓存、索引、更新、日志等），这种行为是否正常。
         3. 值得注意的地方：计划任务、系统维护、更新程序、不常见的路径或启动关系、不常见的联网对象、新装的软件或新增的服务、计划任务、启动项。如果有看起来可疑的进程，说明理由和核实办法；没有就直接说没有。
         4. 建议：如果用户想让硬盘安静一些，可以怎么做（关闭或推迟同步、调整计划任务、排除目录等），每条建议说明影响。
@@ -34,9 +34,12 @@ public static partial class LlmPrompt
         IReadOnlyList<SeriesPoint> series,
         Func<DateTime, DateTime>? toLocal = null,
         NetworkReport? network = null,
-        IReadOnlyList<InventoryChange>? systemChanges = null)
+        IReadOnlyList<InventoryChange>? systemChanges = null,
+        ResourceSummary? resources = null,
+        IReadOnlyDictionary<string, ProgramProfile>? profiles = null)
     {
         toLocal ??= t => t.ToLocalTime();
+        var tag = Tagger(profiles, summary.StartUtc);
         var sb = new StringBuilder();
         var inv = CultureInfo.InvariantCulture;
         var from = toLocal(summary.StartUtc);
@@ -59,10 +62,11 @@ public static partial class LlmPrompt
         sb.AppendLine();
         var unknown = summary.Disk.TotalBytes > 0 ? 100.0 * summary.DiskUnnamedBytes / summary.Disk.TotalBytes : 0;
         sb.AppendLine(inv, $"物理磁盘合计：读 {ByteFormat.Human(summary.Disk.ReadBytes)}，写 {ByteFormat.Human(summary.Disk.WriteBytes)}，{unknown:0.#}% 的字节没有拿到文件名。");
-        Programs(sb, "物理磁盘读写最多的程序（“延迟写入”指由系统缓存稍后写盘、已归回该程序的部分）：", summary.DiskPrograms, summary.Disk.TotalBytes, 10);
+        Programs(sb, "物理磁盘读写最多的程序（“延迟写入”指由系统缓存稍后写盘、已归回该程序的部分）：", summary.DiskPrograms, summary.Disk.TotalBytes, 10, tag);
         sb.AppendLine();
         sb.AppendLine(inv, $"文件读写合计（含缓存命中，不一定落盘）：读 {ByteFormat.Human(summary.File.ReadBytes)}，写 {ByteFormat.Human(summary.File.WriteBytes)}。");
-        Programs(sb, "文件读写最多的程序：", summary.FilePrograms, summary.File.TotalBytes, 5);
+        Programs(sb, "文件读写最多的程序：", summary.FilePrograms, summary.File.TotalBytes, 5, tag);
+        Resources(sb, resources, tag);
 
         var peaks = series.OrderByDescending(p => p.DiskReadBytes + p.DiskWriteBytes).Take(5).OrderBy(p => p.StartUtc).ToList();
         if (peaks.Count > 0 && peaks[0].Seconds > 0)
@@ -82,17 +86,24 @@ public static partial class LlmPrompt
         }
         else
         {
-            var groups = summary.ProcessStarts
+            var all = summary.ProcessStarts
                 .GroupBy(s => (Path: s.ProcessPath.ToUpperInvariant(), Parent: s.ParentPath?.ToUpperInvariant()))
                 .Select(g => (First: g.First(), Count: g.Count()))
                 .OrderBy(g => g.Count > 1)
                 .ThenBy(g => g.First.TimeUtc)
                 .ToList();
-            sb.AppendLine(inv, $"期间启动的进程（共 {summary.ProcessStarts.Count} 次，{groups.Count} 种；同一程序由同一父进程多次启动合并为一行）：");
+            var known = all.Where(g => IsKnown(profiles, g.First.ProcessPath)).ToList();
+            var groups = all.Except(known).ToList();
+            sb.AppendLine(inv, $"期间启动的进程（共 {summary.ProcessStarts.Count} 次，{all.Count} 种；同一程序由同一父进程多次启动合并为一行）：");
             foreach (var (s, count) in groups.Take(40))
             {
                 var parent = s.ParentPath is null ? "父进程未知" : "父进程 " + Mask(s.ParentPath);
-                sb.AppendLine(inv, $"- {toLocal(s.TimeUtc):HH:mm:ss} {Mask(s.ProcessPath)}，{parent}{(count > 1 ? $"，共 {count} 次" : string.Empty)}");
+                sb.AppendLine(inv, $"- {toLocal(s.TimeUtc):HH:mm:ss} {Mask(s.ProcessPath)}{tag(s.ProcessPath)}，{parent}{(count > 1 ? $"，共 {count} 次" : string.Empty)}");
+            }
+
+            if (known.Count > 0)
+            {
+                sb.AppendLine(inv, $"- 用户标记为已知的程序，不再逐条列出：{string.Join("、", known.Select(k => k.First.ProcessName).Distinct(StringComparer.OrdinalIgnoreCase).Take(30))}");
             }
 
             if (groups.Count > 40)
@@ -197,7 +208,78 @@ public static partial class LlmPrompt
     /// <summary>Replaces X:\Users\&lt;name&gt; with %USERPROFILE% so the account name is not sent.</summary>
     public static string Mask(string path) => UserProfile().Replace(path, "%USERPROFILE%");
 
-    private static void Programs(StringBuilder sb, string title, IReadOnlyList<AwayProgram> programs, long total, int max)
+    /// <summary>Signature and the user's mark for a program, e.g. "（未签名，用户标记为可疑）".</summary>
+    public static Func<string?, string> Tagger(IReadOnlyDictionary<string, ProgramProfile>? profiles, DateTime rangeStartUtc) => path =>
+    {
+        if (path is null || profiles is null || !profiles.TryGetValue(path, out var p))
+        {
+            return string.Empty;
+        }
+
+        var notes = new List<string>();
+        switch (p.Signature)
+        {
+            case SignatureStatus.Valid when p.Signer is not null:
+                notes.Add("签名 " + p.Signer);
+                break;
+            case SignatureStatus.Unsigned:
+                notes.Add("未签名");
+                break;
+            case SignatureStatus.Invalid:
+                notes.Add("签名无效");
+                break;
+            case SignatureStatus.Untrusted:
+                notes.Add("签名不受信任");
+                break;
+        }
+
+        if (!p.Baseline && p.FirstSeenUtc >= rangeStartUtc)
+        {
+            notes.Add("本时段首次出现");
+        }
+
+        if (p.Mark == ProgramMark.Suspicious)
+        {
+            notes.Add("用户标记为可疑" + (p.Note is { Length: > 0 } n ? "：" + n : string.Empty));
+        }
+        else if (p.Mark == ProgramMark.Known)
+        {
+            notes.Add("用户标记为已知");
+        }
+
+        return notes.Count == 0 ? string.Empty : "（" + string.Join("，", notes) + "）";
+    };
+
+    private static bool IsKnown(IReadOnlyDictionary<string, ProgramProfile>? profiles, string? path) =>
+        path is not null && profiles is not null && profiles.TryGetValue(path, out var p) && p.Mark == ProgramMark.Known;
+
+    private static void Resources(StringBuilder sb, ResourceSummary? r, Func<string?, string> tag)
+    {
+        if (r is null || !r.Recorded)
+        {
+            return;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        sb.AppendLine();
+        var gpu = r.AvgGpuPercent is { } g ? $"，GPU 平均 {g:0.#}%（峰值 {r.PeakGpuPercent:0.#}%）" : string.Empty;
+        sb.AppendLine(inv, $"整机：CPU 平均 {r.AvgCpuPercent:0.#}%（峰值 {r.PeakCpuPercent:0.#}%），内存平均已用 {ByteFormat.Human(r.AvgMemoryUsedBytes)} / 共 {ByteFormat.Human(r.MemoryTotalBytes)}{gpu}，网络发送 {ByteFormat.Human(r.NetSentBytes)}、接收 {ByteFormat.Human(r.NetRecvBytes)}。");
+        if (r.Programs.Count == 0)
+        {
+            return;
+        }
+
+        sb.AppendLine("CPU 占用最多的程序（CPU 是占整机的比例；内存是私有工作集，即任务管理器“内存”一列）：");
+        foreach (var p in r.Programs.Take(10))
+        {
+            var path = p.ProcessPath is null ? "路径未知或系统进程" : Mask(p.ProcessPath);
+            var gp = p.AvgGpuPercent is { } pg && pg > 0 ? $"，GPU 平均 {pg:0.#}%" : string.Empty;
+            var net = p.NetSentBytes + p.NetRecvBytes > 0 ? $"，网络收发 {ByteFormat.Human(p.NetSentBytes + p.NetRecvBytes)}" : string.Empty;
+            sb.AppendLine(inv, $"- {p.ProcessName}{tag(p.ProcessPath)}，{path}，平均 CPU {p.AvgCpuPercent:0.##}%（峰值 {p.PeakCpuPercent:0.#}%），内存峰值 {ByteFormat.Human(p.PeakWorkingSetBytes)}{gp}{net}");
+        }
+    }
+
+    private static void Programs(StringBuilder sb, string title, IReadOnlyList<AwayProgram> programs, long total, int max, Func<string?, string> tag)
     {
         if (programs.Count == 0)
         {
@@ -213,7 +295,7 @@ public static partial class LlmPrompt
             var via = p.ViaKernelBytes > 0 ? $"，其中延迟写入 {ByteFormat.Human(p.ViaKernelBytes)}" : string.Empty;
             var path = p.ProcessPath is null ? "路径未知或系统进程" : Mask(p.ProcessPath);
             sb.AppendLine(CultureInfo.InvariantCulture,
-                $"- {p.ProcessName}{label}，{path}，占 {share}，读 {ByteFormat.Human(p.ReadBytes)}，写 {ByteFormat.Human(p.WriteBytes)}{via}");
+                $"- {p.ProcessName}{label}{tag(p.ProcessPath)}，{path}，占 {share}，读 {ByteFormat.Human(p.ReadBytes)}，写 {ByteFormat.Human(p.WriteBytes)}{via}");
             foreach (var d in p.TopDirectories)
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"    目录 {Mask(d.Directory)}：{ByteFormat.Human(d.Bytes)}");

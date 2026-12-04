@@ -8,7 +8,7 @@ on:
 jobs:
   build-test-smoke:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -71,6 +71,10 @@ jobs:
           Write-Host "process entries with a full path: $withPath"
           if ($named -lt 20MB) { throw "writes to the pre-opened file were not named" }
           if ($withPath -eq 0) { throw "no process had a full image path" }
+          $last = $windows[-1]
+          Write-Host "cpu: $($last.cpuPercent)%, processes known: $($last.processesKnown), own private bytes: $($last.selfPrivateBytes)"
+          if ($null -eq $last.cpuPercent) { throw "no CPU sample in the last window" }
+          if ($last.selfPrivateBytes -le 0) { throw "own memory not recorded" }
 
       - name: Check the database
         shell: pwsh
@@ -92,6 +96,13 @@ jobs:
           temp = q("SELECT SUM(write_bytes) FROM directory_io WHERE layer = 'disk' AND directory LIKE '%_temp%'")[0][0] or 0
           print("disk bytes written under _temp:", temp)
           assert temp >= 20 * 1024 * 1024, "pre-opened file writes missing from directory_io"
+          usage = q("SELECT COUNT(*), COUNT(cpu_percent), MAX(memory_total), MAX(self_private_bytes), MAX(file_names) FROM system_usage")[0]
+          print("system_usage rows, with cpu, memory total, own bytes, file names:", usage)
+          assert usage[1] >= 2 and usage[2] > 0 and usage[3] > 0, "system_usage not filled"
+          res = q("SELECT process_name, ROUND(cpu_percent, 2), working_set_bytes, gpu_percent, net_sent_bytes + net_recv_bytes FROM process_resources ORDER BY cpu_percent DESC LIMIT 8")
+          print("process_resources top:", res)
+          assert len(res) > 0, "process_resources empty"
+          assert q("SELECT COUNT(*) FROM process_resources WHERE process_path IS NOT NULL")[0][0] > 0, "no resource row with a path"
           print("schema_version:", q("SELECT value FROM meta WHERE key = 'schema_version'")[0][0])
           '@
           $script = Join-Path $env:RUNNER_TEMP "check_db.py"
@@ -159,6 +170,49 @@ jobs:
             if (-not $s.available -or -not $s.plan.stage) { throw "sysmon detection failed: $($s | ConvertTo-Json -Compress -Depth 4)" }
             $cfg = Invoke-WebRequest "$base/api/sysmon/recommended" -Headers $h
             if ($cfg.Content -notmatch "<Sysmon") { throw "recommended sysmon config not served" }
+
+            # CPU / memory / GPU / network per program (the page just collected for 25 seconds).
+            $from = (Get-Date).ToUniversalTime().AddHours(-1).ToString("o")
+            $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
+            $res = Invoke-RestMethod "$base/api/resources?from=$from&to=$to&sort=cpu" -Headers $h
+            Write-Host "resources: cpu avg $($res.avgCpuPercent)%, gpu avg $($res.avgGpuPercent), net $($res.netSentBytes)/$($res.netRecvBytes)"
+            foreach ($p in $res.programs | Select-Object -First 8) { Write-Host "  $($p.processName): cpu $($p.avgCpuPercent)%, mem $($p.peakWorkingSetBytes), gpu $($p.avgGpuPercent), net $($p.netSentBytes + $p.netRecvBytes)" }
+            if (-not $res.recorded -or $null -eq $res.avgCpuPercent -or $res.programs.Count -lt 1) { throw "no resource data" }
+            if ($res.netSentBytes + $res.netRecvBytes -le 0) { Write-Host "::warning::no network bytes counted by ETW" }
+            $series = Invoke-RestMethod "$base/api/resources/series?from=$from&to=$to" -Headers $h
+            if (@($series).Count -lt 1) { throw "no resource series" }
+
+            # Self usage and settings.
+            $health = Invoke-RestMethod "$base/api/health" -Headers $h
+            Write-Host ("own memory {0:N0} MB, data folder {1:N1} MB, {2} days" -f ($health.self.privateBytes / 1MB), ($health.data.totalBytes / 1MB), $health.data.days.Count)
+            if ($health.self.privateBytes -le 0 -or $health.data.days.Count -lt 1) { throw "health not reported: $($health | ConvertTo-Json -Compress -Depth 4)" }
+            $clean = Invoke-RestMethod "$base/api/health/cleanup" -Method Post -Headers $h
+            if (-not $clean.cleanup.manual) { throw "manual cleanup did not run" }
+
+            # Program profiles: the signature check runs through PowerShell.
+            $null = Invoke-RestMethod "$base/api/programs/refresh" -Method Post -Headers $h -TimeoutSec 300
+            $list = Invoke-RestMethod "$base/api/programs?from=$from&to=$to" -Headers $h
+            Write-Host "programs: $($list.programs.Count), status: $($list.status | ConvertTo-Json -Compress)"
+            foreach ($p in $list.programs | Select-Object -First 15) { Write-Host "  $($p.name): $($p.signature) $($p.signer) | $($p.company) | $($p.path)" }
+            if ($list.programs.Count -lt 1) { throw "no programs profiled" }
+            $signed = @($list.programs | Where-Object signature -eq "valid")
+            if ($signed.Count -lt 1) { throw "no program has a valid signature" }
+            $own = @($list.programs | Where-Object { $_.path -like "*srv-collector.exe" })
+            if ($own.Count -eq 1 -and $own[0].signature -ne "unsigned") { throw "srv-collector.exe should be unsigned, got $($own[0].signature)" }
+            $mark = Invoke-RestMethod "$base/api/programs/mark" -Method Put -ContentType "application/json" -Headers $h -Body (@{ path = $signed[0].path; mark = "known" } | ConvertTo-Json)
+            if ($mark.mark -ne "known") { throw "mark not saved" }
+
+            # Alerts and export.
+            $alert = Invoke-RestMethod "$base/api/alerts/test" -Method Post -Headers $h
+            Write-Host "test alert shown as a notification: $($alert.notified)"
+            $alerts = Invoke-RestMethod "$base/api/alerts" -Headers $h
+            if ($alerts.alerts[0].kind -ne "test") { throw "test alert not listed" }
+            $html = Invoke-WebRequest "$base/api/export?from=$from&to=$to&format=html" -Headers $h
+            Write-Host "export: $($html.Headers['Content-Disposition']) $($html.Content.Length) characters"
+            if ($html.Content -notmatch "<html" -or $html.Content -notmatch "pwsh") { throw "export html is missing content" }
+            $md = Invoke-WebRequest "$base/api/export?from=$from&to=$to&format=md" -Headers $h
+            if ($md.Content -notmatch "pwsh") { throw "export markdown is missing content" }
+
             $status = try { (Invoke-WebRequest "$base/api/summary" -SkipHttpErrorCheck).StatusCode } catch { 0 }
             if ($status -ne 401) { throw "request without token should get 401, got $status" }
           } finally {
@@ -246,3 +300,11 @@ jobs:
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
+
+      # What a user downloads from a release: one exe, nothing next to it.
+      - name: Single-file exe
+        shell: pwsh
+        run: |
+          dotnet publish src/Srv.Collector -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:Version=0.0.1-ci -o publish
+          if ($LASTEXITCODE -ne 0) { throw "publish failed" }
+          ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "0.0.1-ci"

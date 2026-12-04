@@ -15,7 +15,7 @@ namespace Srv.Storage;
 /// </remarks>
 public sealed class SqliteWindowStore : IDisposable
 {
-    public const int SchemaVersion = 2;
+    public const int SchemaVersion = 3;
     public const string FilePrefix = "srv-";
     public const string FileSuffix = ".db";
 
@@ -24,6 +24,10 @@ public sealed class SqliteWindowStore : IDisposable
     private readonly Func<DateTime> _localNow;
     private SqliteConnection? _connection;
     private DateOnly _openDay;
+    private long _writes;
+
+    /// <summary>Windows between WAL truncations (one hour at 10 s windows).</summary>
+    public const int CheckpointEvery = 360;
 
     /// <param name="dataDir">Folder for the daily files, e.g. D:\srv\data. Created if missing.</param>
     /// <param name="retainDays">Days kept, counting today. 7 keeps today and the six days before.</param>
@@ -88,8 +92,19 @@ public sealed class SqliteWindowStore : IDisposable
         WriteProcesses(connection, tx, windowId, "file", report.TopFileProcesses);
         WriteSysmon(connection, tx, windowId, context.Sysmon);
         WriteNetwork(connection, tx, windowId, context.Sysmon);
+        if (context.Resources is { } resources)
+        {
+            WriteResources(connection, tx, windowId, resources);
+        }
 
         tx.Commit();
+
+        // Keep the -wal file from growing while the page reads the database all day.
+        if (++_writes % CheckpointEvery == 0)
+        {
+            Checkpoint();
+        }
+
         return windowId;
     }
 
@@ -227,6 +242,63 @@ public sealed class SqliteWindowStore : IDisposable
         }
     }
 
+    private static void WriteResources(SqliteConnection c, SqliteTransaction tx, long windowId, ResourceReport r)
+    {
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO system_usage (window_id, cpu_percent, memory_used_bytes, memory_total_bytes, gpu_percent,
+                    net_sent_bytes, net_recv_bytes, self_private_bytes, self_working_set_bytes, file_names)
+                VALUES ($w, $cpu, $mu, $mt, $gpu, $ns, $nr, $sp, $sw, $fn);
+                """;
+            Set(Params(cmd, "$w", "$cpu", "$mu", "$mt", "$gpu", "$ns", "$nr", "$sp", "$sw", "$fn"),
+                windowId, r.CpuPercent, r.MemoryUsedBytes, r.MemoryTotalBytes, r.GpuPercent, r.NetSentBytes, r.NetRecvBytes,
+                r.SelfPrivateBytes, r.SelfWorkingSetBytes, r.FileNames);
+            cmd.ExecuteNonQuery();
+        }
+
+        if (r.Programs.Count == 0)
+        {
+            return;
+        }
+
+        using var ins = c.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = """
+            INSERT INTO process_resources (window_id, process_name, process_path, processes, cpu_percent, cpu_seconds,
+                working_set_bytes, private_bytes, gpu_percent, gpu_memory_bytes, net_sent_bytes, net_recv_bytes)
+            VALUES ($w, $name, $path, $n, $cpu, $cs, $ws, $pb, $gpu, $gm, $ns, $nr);
+            """;
+        var p = Params(ins, "$w", "$name", "$path", "$n", "$cpu", "$cs", "$ws", "$pb", "$gpu", "$gm", "$ns", "$nr");
+        foreach (var x in r.Programs)
+        {
+            Set(p, windowId, x.ProcessName, x.ProcessPath, x.Processes, x.CpuPercent, x.CpuSeconds, x.WorkingSetBytes,
+                x.PrivateBytes, x.GpuPercent, x.GpuMemoryBytes, x.NetSentBytes, x.NetRecvBytes);
+            ins.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Moves the write-ahead log into the database file and truncates it.</summary>
+    public void Checkpoint()
+    {
+        if (_connection is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            cmd.ExecuteNonQuery();
+        }
+        catch (SqliteException)
+        {
+            // A reader holds the log; the next checkpoint will catch up.
+        }
+    }
+
     private static SqliteParameter[] Params(SqliteCommand cmd, params string[] names) =>
         names.Select(n => cmd.Parameters.Add(new SqliteParameter { ParameterName = n })).ToArray();
 
@@ -276,28 +348,59 @@ public sealed class SqliteWindowStore : IDisposable
                 continue;
             }
 
-            foreach (var f in new[] { file, file + "-wal", file + "-shm" })
-            {
-                try
-                {
-                    if (File.Exists(f))
-                    {
-                        File.Delete(f);
-                    }
-                }
-                catch (IOException)
-                {
-                    // In use by a viewer; retry on the next day change.
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-            }
-
+            DeleteFiles(file);
             deleted.Add(file);
         }
 
         return deleted;
+    }
+
+    /// <summary>The days that have a daily file in <paramref name="dataDir"/>, oldest first.</summary>
+    public static IReadOnlyList<(DateOnly Day, string Path)> DailyFiles(string dataDir)
+    {
+        var result = new List<(DateOnly, string)>();
+        if (!Directory.Exists(dataDir))
+        {
+            return result;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(dataDir, FilePrefix + "*" + FileSuffix))
+        {
+            var name = Path.GetFileName(file);
+            if (DateOnly.TryParseExact(name[FilePrefix.Length..^FileSuffix.Length], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            {
+                result.Add((day, file));
+            }
+        }
+
+        return result.OrderBy(r => r.Item1).ToList();
+    }
+
+    /// <summary>Deletes one daily file with its -wal and -shm. Returns false when something stayed (in use).</summary>
+    public static bool DeleteFiles(string file)
+    {
+        var ok = true;
+        foreach (var f in new[] { file, file + "-wal", file + "-shm" })
+        {
+            try
+            {
+                if (File.Exists(f))
+                {
+                    File.Delete(f);
+                }
+            }
+            catch (IOException)
+            {
+                // In use by a viewer; retry later.
+                ok = false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                ok = false;
+            }
+        }
+
+        return ok;
     }
 
     private static string Iso(DateTime utc) =>

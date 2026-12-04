@@ -20,6 +20,10 @@
       <button id="col-toggle" hidden>开始采集</button>
     </div>
     <label class="auto"><input type="checkbox" id="auto" checked> 自动刷新</label>
+    <div class="seg">
+      <button id="export-open" title="把所选时段导出为 HTML 或 Markdown">导出报告</button>
+      <button id="settings-open" title="自身占用上限和提醒">设置</button>
+    </div>
   </header>
   <div id="col-banner" class="banner" hidden>
     <span id="col-banner-text"></span>
@@ -34,6 +38,24 @@
         <span class="hint">灰色区域是你离开电脑的时段。在图上拖动或滚轮缩放，下面的排行会跟着所选时段更新。</span>
       </div>
       <div id="series" class="chart tall"></div>
+    </section>
+
+    <section class="card wide" id="res-card">
+      <div class="card-head">
+        <h2>CPU、内存、GPU 和网络</h2>
+        <div class="seg" id="res-sort">
+          <button data-sort="cpu" class="on">按 CPU</button>
+          <button data-sort="memory">按内存</button>
+          <button data-sort="gpu">按 GPU</button>
+          <button data-sort="net">按流量</button>
+        </div>
+      </div>
+      <p id="res-meta" class="hint"></p>
+      <div id="res-series" class="chart"></div>
+      <table id="res-table">
+        <thead><tr><th>程序</th><th class="num">平均 CPU</th><th class="num">峰值 CPU</th><th class="num">内存峰值</th><th class="num">GPU</th><th class="num">网络收发</th><th class="num">进程</th></tr></thead>
+        <tbody></tbody>
+      </table>
     </section>
 
     <section class="card">
@@ -93,6 +115,26 @@
       <table id="net-table"><thead></thead><tbody></tbody></table>
     </section>
 
+    <section class="card wide" id="prog-card">
+      <div class="card-head">
+        <h2>程序画像</h2>
+        <div class="seg" id="prog-filter">
+          <button data-filter="range" class="on">所选时段</button>
+          <button data-filter="new">新出现</button>
+          <button data-filter="unsigned">未签名</button>
+          <button data-filter="suspicious">可疑</button>
+          <button data-filter="known">已知</button>
+          <button data-filter="all">全部</button>
+        </div>
+      </div>
+      <p id="prog-meta" class="hint"></p>
+      <input id="prog-search" type="search" placeholder="按名称、路径或厂商筛选">
+      <table id="prog-table">
+        <thead><tr><th>程序</th><th>签名 / 厂商</th><th>首次出现</th><th>最近</th><th>标记</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
     <section class="card wide" id="inv-card">
       <div class="card-head">
         <h2>系统新增了什么</h2>
@@ -104,6 +146,33 @@
         <tbody></tbody>
       </table>
       <div id="inv-dated"></div>
+    </section>
+
+    <section class="card" id="alert-card">
+      <div class="card-head">
+        <h2>提醒</h2>
+        <div class="seg">
+          <button id="alert-test">发送测试通知</button>
+          <button id="alert-settings">提醒设置</button>
+        </div>
+      </div>
+      <p id="alert-meta" class="hint"></p>
+      <ol id="alert-list" class="alerts"></ol>
+    </section>
+
+    <section class="card" id="health-card">
+      <div class="card-head">
+        <h2>自身占用</h2>
+        <div class="seg">
+          <button id="health-clean">立即清理</button>
+          <button id="health-settings">上限设置</button>
+        </div>
+      </div>
+      <div id="health-over" class="warn-box" hidden></div>
+      <dl id="health-facts" class="facts"></dl>
+      <div id="health-chart" class="chart small"></div>
+      <details id="health-days"><summary class="hint">数据目录明细</summary><table><tbody></tbody></table></details>
+      <details id="health-history"><summary class="hint">清理记录</summary><ol></ol></details>
     </section>
 
     <section class="card wide" id="sysmon-card">
@@ -128,7 +197,7 @@
     </section>
   </main>
 
-  <footer id="status" class="hint"></footer>
+  <footer class="hint"><span id="status"></span> <span id="version"></span></footer>
 
   <dialog id="ai-settings">
     <form id="ai-form" method="dialog">
@@ -155,6 +224,59 @@
     </form>
   </dialog>
 
+  <dialog id="settings">
+    <form id="settings-form" method="dialog">
+      <h2>设置</h2>
+      <h3>自身占用上限</h3>
+      <p class="hint">每分钟检查一次。超过上限时自动清理：丢弃较早的文件名缓存、整理内存；数据目录超过上限时从最早的一天开始删除，但最近几天始终保留。</p>
+      <label class="check"><input name="autoCleanup" type="checkbox"> 超过上限时自动清理</label>
+      <div class="row">
+        <label>内存上限（MB）<input name="maxMemoryMb" type="number" min="100" max="16384" required></label>
+        <label>文件名缓存上限（条）<input name="maxFileNames" type="number" min="20000" max="10000000" step="10000" required></label>
+        <label>数据目录上限（MB）<input name="maxDataDirMb" type="number" min="100" max="1000000" required></label>
+        <label>至少保留（天）<input name="minRetainDays" type="number" min="1" max="31" required></label>
+      </div>
+      <h3>提醒</h3>
+      <p class="hint">提醒以 Windows 通知弹出（来自托盘图标），同时记在“提醒”卡片里。</p>
+      <label class="check"><input name="enabled" type="checkbox"> 启用提醒</label>
+      <div class="row">
+        <label>空闲多久算离开（分钟）<input name="awayMinutes" type="number" min="1" max="240" required></label>
+        <label>离开期间写盘超过（MB）<input name="awayWriteMb" type="number" min="1" required></label>
+        <label>离开期间联网超过（MB）<input name="awayNetMb" type="number" min="1" required></label>
+        <label>每小时最多通知（次）<input name="maxPerHour" type="number" min="1" max="120" required></label>
+      </div>
+      <label class="check"><input name="newPrograms" type="checkbox"> 有程序第一次运行时提醒</label>
+      <label class="check"><input name="newProgramsUnsignedOnly" type="checkbox"> 只提醒没有有效签名的新程序</label>
+      <label>学习期（小时）：第一次打开后的这段时间里出现的程序都当作原有的，不提醒<input name="learningHours" type="number" min="0" max="720" required></label>
+      <label class="check"><input name="systemChanges" type="checkbox"> 新增启动项、服务、驱动、计划任务、软件时提醒</label>
+      <p id="settings-status" class="hint"></p>
+      <div class="actions">
+        <button type="button" id="settings-save" class="on">保存</button>
+        <button type="button" id="settings-close">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="export">
+    <form id="export-form" method="dialog">
+      <h2>导出报告</h2>
+      <p class="hint">把一个时段的硬盘、CPU/内存/GPU、网络、启动的程序、系统变化、新程序和提醒写成一个文件，可以直接用浏览器打开或分享。</p>
+      <label class="check"><input type="radio" name="range" value="selected" checked> 所选时段 <span id="export-selected" class="hint"></span></label>
+      <label class="check"><input type="radio" name="range" value="day"> 某一天 <input type="date" name="day"></label>
+      <label class="check" id="export-away-row" hidden><input type="radio" name="range" value="away"> <span id="export-away"></span></label>
+      <div class="row">
+        <label>格式<select name="format"><option value="html">HTML（带图表）</option><option value="md">Markdown</option></select></label>
+      </div>
+      <label class="check"><input name="ai" type="checkbox"> 附上 AI 解读（会把汇总数据发给你配置的大模型）</label>
+      <label class="check"><input name="mask" type="checkbox" checked> 隐去路径里的用户名（方便分享）</label>
+      <p id="export-status" class="hint"></p>
+      <div class="actions">
+        <button type="button" id="export-go" class="on">导出</button>
+        <button type="button" id="export-close">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="lib/echarts-5.6.0.min.js"></script>
   <script src="app.js"></script>
   <script src="ai.js"></script>
@@ -162,5 +284,10 @@
   <script src="network.js"></script>
   <script src="inventory.js"></script>
   <script src="sysmon.js"></script>
+  <script src="programs.js"></script>
+  <script src="resources.js"></script>
+  <script src="health.js"></script>
+  <script src="alerts.js"></script>
+  <script src="export.js"></script>
 </body>
 </html>

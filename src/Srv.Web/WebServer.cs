@@ -24,6 +24,9 @@ namespace Srv.Web;
 /// <param name="WebRoot">Folder with index.html and friends; defaults to wwwroot next to the program.</param>
 /// <param name="LlmHandler">Replaces the HTTP stack for model calls; for tests.</param>
 /// <param name="Collector">Start/stop control for the page; null serves data only.</param>
+/// <param name="Notifier">Shows Windows notifications for alerts; null logs alerts on the page only.</param>
+/// <param name="Inspector">Reads signatures and version info of program files; null leaves them empty.</param>
+/// <param name="MonitorEvery">How often the self-check, program profiles and alert rules run; null runs them only on request (tests).</param>
 public sealed record WebOptions(
     string DataDir,
     int Port,
@@ -33,7 +36,10 @@ public sealed record WebOptions(
     ICollectorControl? Collector = null,
     ISysmonControl? Sysmon = null,
     IInventorySource? Inventory = null,
-    TimeSpan? InventoryEvery = null)
+    TimeSpan? InventoryEvery = null,
+    INotifier? Notifier = null,
+    IProgramInspector? Inspector = null,
+    TimeSpan? MonitorEvery = null)
 {
     public const int DefaultPort = 5280;
 
@@ -80,7 +86,7 @@ public static class WebServer
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
             ContentRootPath = AppContext.BaseDirectory,
-            WebRootPath = webRoot,
+            WebRootPath = Directory.Exists(webRoot) ? webRoot : null,
         });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, options.Port));
@@ -94,14 +100,38 @@ public static class WebServer
         var app = builder.Build();
         app.UseHostFiltering();
         app.Use(TokenGate(options.Token));
-        app.UseDefaultFiles();
+        var files = PageFiles(options.WebRoot);
+        app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
         app.UseStaticFiles(new StaticFileOptions
         {
-            FileProvider = new PhysicalFileProvider(webRoot),
+            FileProvider = files,
             OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache",
         });
 
         var reports = new AwayReportBuilder(options.DataDir);
+        var settings = new AppSettingsStore(options.DataDir);
+        var programs = new ProgramStore(options.DataDir);
+        var inventoryStore = new InventoryStore(options.DataDir);
+        var health = new HealthMonitor(options.DataDir, settings, options.Collector);
+        var profiler = new ProgramProfiler(reports, programs, options.Inspector, settings);
+        var alerts = new AlertMonitor(reports, programs, inventoryStore, settings, options.Notifier);
+        var llm = new LlmService(options.DataDir, reports, inventoryStore, programs, options.LlmHandler);
+        var exporter = new ReportExporter(reports, inventoryStore, programs, llm);
+        if (options.MonitorEvery is { } monitorEvery)
+        {
+            app.Lifetime.ApplicationStarted.Register(() =>
+            {
+                var stop = app.Lifetime.ApplicationStopping;
+                _ = health.RunPeriodicAsync(monitorEvery, stop);
+                _ = Task.Run(async () =>
+                {
+                    // Profiles first, so a new program's alert can say whether it is signed.
+                    await profiler.RunOnceAsync(stop);
+                    _ = profiler.RunPeriodicAsync(monitorEvery, stop);
+                    _ = alerts.RunPeriodicAsync(TimeSpan.FromSeconds(Math.Max(10, monitorEvery.TotalSeconds / 2)), stop);
+                }, stop);
+            });
+        }
         var api = app.MapGroup("/api");
 
         api.MapGet("/series", (HttpRequest r) =>
@@ -125,19 +155,170 @@ public static class WebServer
                 ? Results.Ok(reports.Network(from, to, Int(r, "top", 20, 1, 100), Int(r, "dest", 8, 1, 50)))
                 : problem);
 
-        var inventory = new InventoryScanner(new InventoryStore(options.DataDir), options.Inventory);
+        var inventory = new InventoryScanner(inventoryStore, options.Inventory);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
         {
             app.Lifetime.ApplicationStarted.Register(() => _ = inventory.RunPeriodicAsync(every, app.Lifetime.ApplicationStopping));
         }
 
-        MapLlm(api.MapGroup("/llm"), options, reports, inventory.Store);
+        MapLlm(api.MapGroup("/llm"), llm);
         MapCollector(api.MapGroup("/collector"), options.Collector);
         MapSysmon(api.MapGroup("/sysmon"), options.Sysmon);
+        MapResources(api.MapGroup("/resources"), reports);
+        MapHealth(api.MapGroup("/health"), health, settings);
+        MapPrograms(api.MapGroup("/programs"), profiler);
+        MapAlerts(api.MapGroup("/alerts"), alerts, programs);
+        MapExport(api, exporter);
 
-        api.MapGet("/info", () => Results.Ok(new { dataDir = Path.GetFullPath(options.DataDir), nowUtc = DateTime.UtcNow }));
+        api.MapGet("/info", () => Results.Ok(new
+        {
+            dataDir = Path.GetFullPath(options.DataDir),
+            nowUtc = DateTime.UtcNow,
+            version = HealthMonitor.Version,
+        }));
         return app;
+    }
+
+    /// <summary>
+    /// The page: <paramref name="webRoot"/> when given (tests), else a wwwroot folder next to the program
+    /// (development builds), else the copy embedded in the program (single-file release).
+    /// </summary>
+    public static IFileProvider PageFiles(string? webRoot = null)
+    {
+        if (webRoot is not null)
+        {
+            return new PhysicalFileProvider(Path.GetFullPath(webRoot));
+        }
+
+        var beside = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        return Directory.Exists(beside)
+            ? new PhysicalFileProvider(beside)
+            : new ManifestEmbeddedFileProvider(typeof(WebServer).Assembly, "wwwroot");
+    }
+
+    private static void MapResources(RouteGroupBuilder g, AwayReportBuilder reports)
+    {
+        g.MapGet("/series", (HttpRequest r) =>
+            Range(r, out var from, out var to, out var problem)
+                ? Results.Ok(reports.ResourceSeries(from, to, Bucket(r, from, to)))
+                : problem);
+
+        g.MapGet("/", (HttpRequest r) =>
+            Range(r, out var from, out var to, out var problem)
+                ? Results.Ok(reports.Resources(from, to, Int(r, "top", 15, 1, 100), r.Query["sort"].ToString() is { Length: > 0 } sort ? sort : "cpu"))
+                : problem);
+    }
+
+    private static void MapHealth(RouteGroupBuilder g, HealthMonitor health, AppSettingsStore settings)
+    {
+        g.MapGet("/", () => Results.Ok(health.Read()));
+
+        g.MapPost("/cleanup", async () => Results.Ok(new { cleanup = await health.CheckAsync(manual: true), health = health.Read() }));
+
+        g.MapGet("/settings", () => Results.Ok(settings.Load()));
+
+        g.MapPut("/settings", (AppSettings s) =>
+        {
+            s = s with { Health = s.Health ?? new(), Alerts = s.Alerts ?? new() };
+            if (s.Validate() is { } error)
+            {
+                return Results.BadRequest(new { error });
+            }
+
+            settings.Save(s);
+            return Results.Ok(s);
+        });
+    }
+
+    /// <summary>A user's mark from the page.</summary>
+    public sealed record MarkBody(string Path, string? Mark, string? Note);
+
+    private static void MapPrograms(RouteGroupBuilder g, ProgramProfiler profiler)
+    {
+        // ?from&to: programs seen in the range. ?paths=a|b: these programs. Neither: all.
+        g.MapGet("/", (HttpRequest r) =>
+        {
+            IEnumerable<ProgramProfile> list;
+            if (r.Query["paths"].ToString() is { Length: > 0 } paths)
+            {
+                list = profiler.Store.Get(paths.Split('|', StringSplitOptions.RemoveEmptyEntries)).Values;
+            }
+            else if (r.Query.ContainsKey("from") || r.Query.ContainsKey("hours"))
+            {
+                if (!Range(r, out var from, out var to, out var problem))
+                {
+                    return problem;
+                }
+
+                list = profiler.Store.List(from, to);
+            }
+            else
+            {
+                list = profiler.Store.List();
+            }
+
+            return Results.Ok(new { status = profiler.Status, programs = list.Take(Int(r, "top", 2000, 1, 20000)) });
+        });
+
+        g.MapPut("/mark", (MarkBody b) =>
+        {
+            if (b.Mark is not (null or "" or ProgramMark.Known or ProgramMark.Suspicious))
+            {
+                return Results.BadRequest(new { error = "标记只能是 known、suspicious 或空" });
+            }
+
+            return profiler.Store.SetMark(b.Path, string.IsNullOrEmpty(b.Mark) ? null : b.Mark, b.Note)
+                ? Results.Ok(profiler.Store.Get([b.Path]).Values.First())
+                : Results.NotFound(new { error = "没有这个程序的记录" });
+        });
+
+        g.MapPost("/refresh", async (CancellationToken ct) =>
+        {
+            var added = await profiler.RunOnceAsync(ct);
+            return Results.Ok(new { added = added.Count, status = profiler.Status });
+        });
+    }
+
+    private static void MapAlerts(RouteGroupBuilder g, AlertMonitor alerts, ProgramStore programs)
+    {
+        g.MapGet("/", (HttpRequest r) => Results.Ok(new
+        {
+            canNotify = alerts.CanNotify,
+            alerts = programs.Alerts(Int(r, "limit", 50, 1, 500)),
+        }));
+
+        g.MapPost("/test", () => Results.Ok(alerts.Test()));
+
+        g.MapPost("/check", async () => Results.Ok(await alerts.CheckAsync()));
+    }
+
+    private static void MapExport(RouteGroupBuilder api, ReportExporter exporter)
+    {
+        // GET so the browser can download it with a plain link.
+        api.MapGet("/export", async (HttpRequest r, CancellationToken ct) =>
+        {
+            if (!Range(r, out var from, out var to, out var problem))
+            {
+                return problem;
+            }
+
+            if (to - from > TimeSpan.FromDays(31))
+            {
+                return Results.BadRequest(new { error = "导出的时段不能超过 31 天" });
+            }
+
+            var format = r.Query["format"].ToString() == "md" ? "md" : "html";
+            var result = await exporter.ExportAsync(
+                new ExportRequest(from, to, format, Ai: r.Query["ai"] == "1", Mask: r.Query["mask"] != "0", Title: r.Query["title"].ToString() is { Length: > 0 } t ? t : null),
+                ct);
+            if (result.AiError is not null)
+            {
+                r.HttpContext.Response.Headers["X-Srv-Ai-Error"] = Uri.EscapeDataString(result.AiError);
+            }
+
+            return Results.File(Encoding.UTF8.GetBytes(result.Content), result.ContentType, result.FileName);
+        });
     }
 
     private static void MapCollector(RouteGroupBuilder g, ICollectorControl? control)
@@ -184,8 +365,48 @@ public static class WebServer
         });
     }
 
-    /// <summary>The recommended Sysmon config shipped next to the program.</summary>
-    public static string RecommendedSysmonConfig => Path.Combine(AppContext.BaseDirectory, "config", "sysmon-recommended.xml");
+    /// <summary>
+    /// A file holding the recommended Sysmon config: the copy next to the program, else the embedded copy
+    /// written to a temporary file (single-file release).
+    /// </summary>
+    public static string RecommendedSysmonConfig
+    {
+        get
+        {
+            var beside = Path.Combine(AppContext.BaseDirectory, "config", "sysmon-recommended.xml");
+            if (File.Exists(beside))
+            {
+                return beside;
+            }
+
+            var temp = Path.Combine(Path.GetTempPath(), "srv-sysmon-recommended.xml");
+            if (RecommendedSysmonConfigText() is { } text)
+            {
+                File.WriteAllText(temp, text);
+            }
+
+            return temp;
+        }
+    }
+
+    /// <summary>The recommended Sysmon config's text, or null when it is missing from the build.</summary>
+    public static string? RecommendedSysmonConfigText()
+    {
+        var beside = Path.Combine(AppContext.BaseDirectory, "config", "sysmon-recommended.xml");
+        if (File.Exists(beside))
+        {
+            return File.ReadAllText(beside);
+        }
+
+        var file = new ManifestEmbeddedFileProvider(typeof(WebServer).Assembly, "config").GetFileInfo("sysmon-recommended.xml");
+        if (!file.Exists)
+        {
+            return null;
+        }
+
+        using var reader = new StreamReader(file.CreateReadStream());
+        return reader.ReadToEnd();
+    }
 
     private static readonly SemaphoreSlim SysmonGate = new(1, 1);
 
@@ -235,8 +456,8 @@ public static class WebServer
                 : Results.Ok(new { available = true, plan = SysmonSetup.Plan(await control.ReadAsync(ct)) }));
 
         g.MapGet("/recommended", () =>
-            File.Exists(RecommendedSysmonConfig)
-                ? Results.File(RecommendedSysmonConfig, "text/plain; charset=utf-8")
+            RecommendedSysmonConfigText() is { } text
+                ? Results.Text(text, "text/plain; charset=utf-8")
                 : Results.NotFound());
 
         g.MapPost("/apply", async (CancellationToken ct) =>
@@ -280,10 +501,10 @@ public static class WebServer
     /// <summary>New settings from the page. An empty <see cref="ApiKey"/> keeps the stored key.</summary>
     public sealed record LlmConfigUpdate(LlmSettings Settings, string? ApiKey, bool ClearKey);
 
-    private static void MapLlm(RouteGroupBuilder llm, WebOptions options, AwayReportBuilder reports, InventoryStore inventory)
+    private static void MapLlm(RouteGroupBuilder llm, LlmService service)
     {
-        var store = new LlmSettingsStore(options.DataDir);
-        var client = new LlmClient(options.LlmHandler);
+        var store = service.Store;
+        var client = service.Client;
 
         object View()
         {
@@ -303,21 +524,13 @@ public static class WebServer
             problem = Results.Empty;
             var from = b.From.ToUniversalTime();
             var to = b.To.ToUniversalTime();
-            if (to <= from || to - from > TimeSpan.FromDays(31))
+            if (LlmService.CheckRange(from, to) is { } error)
             {
-                problem = Results.BadRequest(new { error = "时段无效：结束要晚于开始，且不超过 31 天" });
+                problem = Results.BadRequest(new { error });
                 return null;
             }
 
-            var bucket = (int)Math.Max(10, Math.Ceiling((to - from).TotalSeconds / 200 / 10) * 10);
-            var user = LlmPrompt.Build(
-                reports.Summarize(from, to, 10),
-                reports.Build(from, to, TimeSpan.FromMinutes(5), 3),
-                reports.Series(from, to, bucket),
-                network: reports.Network(from, to, 12, 5),
-                systemChanges: inventory.Changes(from, to));
-            var system = store.Load().Settings.SystemPrompt is { Length: > 0 } custom ? custom : LlmPrompt.DefaultSystemPrompt;
-            return (system, user);
+            return service.Build(from, to);
         }
 
         llm.MapGet("/config", () => Results.Ok(View()));

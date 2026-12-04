@@ -30,11 +30,14 @@ internal sealed class EtwDiskCollector : IDisposable
     private Timer? _maintenance;
     private int _maintenanceRunning;
 
-    public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files)
+    private readonly NetCounter? _net;
+
+    public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files, NetCounter? net = null)
     {
         _aggregator = aggregator;
         _processes = processes;
         _files = files;
+        _net = net;
         _resolver = new IoResolver(files);
     }
 
@@ -65,6 +68,12 @@ internal sealed class EtwDiskCollector : IDisposable
             keywords |= KernelTraceEventParser.Keywords.FileIO;
         }
 
+        if (_net is not null)
+        {
+            // TCP/UDP send and receive with byte counts per process.
+            keywords |= KernelTraceEventParser.Keywords.NetworkTCPIP;
+        }
+
         _session.EnableKernelProvider(keywords);
 
         var kernel = _session.Source.Kernel;
@@ -79,6 +88,18 @@ internal sealed class EtwDiskCollector : IDisposable
         {
             kernel.FileIORead += f => OnFile(f, isRead: true);
             kernel.FileIOWrite += f => OnFile(f, isRead: false);
+        }
+
+        if (_net is not null)
+        {
+            kernel.TcpIpSend += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
+            kernel.TcpIpRecv += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
+            kernel.TcpIpSendIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
+            kernel.TcpIpRecvIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
+            kernel.UdpIpSend += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
+            kernel.UdpIpRecv += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
+            kernel.UdpIpSendIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: true);
+            kernel.UdpIpRecvIPV6 += e => OnNet(e.ProcessID, e.saddr, e.daddr, e.size, sent: false);
         }
 
         _thread = new Thread(() => _session.Source.Process())
@@ -118,6 +139,35 @@ internal sealed class EtwDiskCollector : IDisposable
         finally
         {
             Volatile.Write(ref _maintenanceRunning, 0);
+        }
+    }
+
+    private void OnNet(int pid, System.Net.IPAddress? source, System.Net.IPAddress? dest, int size, bool sent)
+    {
+        // Loopback traffic (this page, local services) never leaves the machine.
+        if (pid == _selfPid || size <= 0 || (dest is not null && System.Net.IPAddress.IsLoopback(dest)) || (source is not null && System.Net.IPAddress.IsLoopback(source)))
+        {
+            return;
+        }
+
+        _net!.Add(pid, sent ? size : 0, sent ? 0 : size);
+    }
+
+    /// <summary>
+    /// Shrinks the file-name table on request from the self-check: level 1 forgets the older generation,
+    /// level 2 forgets everything and runs a rundown to re-learn the files that are still open.
+    /// </summary>
+    public void Trim(int level)
+    {
+        if (level >= 2)
+        {
+            _files.Rotate();
+            _files.Rotate();
+            ThreadPool.QueueUserWorkItem(_ => Maintain(rotate: false));
+        }
+        else if (level == 1)
+        {
+            _files.DropOld();
         }
     }
 
