@@ -221,6 +221,57 @@ jobs:
 
       # The runner is a throwaway VM with the built-in Sysmon feature off: exercise the real
       # one-click enable, then check that network events reach the page.
+      # Session boundaries: print the runner's real boot / sleep / sign-in events with their fields (for
+      # docs/verified-sources.md), then check the smoke run stored them and rebuilt the current session,
+      # and backfilled the processes that were running before it started.
+      - name: Session boundaries
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          $filter = @(
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-General"; Id = 12, 13 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-Boot"; Id = 27 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-Power"; Id = 41, 42, 506, 507 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Power-Troubleshooter"; Id = 1 },
+            @{ LogName = "System"; ProviderName = "Microsoft-Windows-Winlogon"; Id = 7001, 7002 })
+          foreach ($f in $filter) {
+            $e = Get-WinEvent -FilterHashtable $f -MaxEvents 2 -ErrorAction SilentlyContinue
+            foreach ($x in $e) {
+              $xml = [xml]$x.ToXml()
+              $data = ($xml.Event.EventData.Data | ForEach-Object { "$($_.Name)=$($_.'#text')" }) -join "; "
+              Write-Host "$($x.ProviderName) $($x.Id) $($x.TimeCreated.ToUniversalTime().ToString('o')) record=$($x.RecordId): $data"
+            }
+            if (-not $e) { Write-Host "$($f.ProviderName) $($f.Id -join '/'): none on this runner" }
+          }
+
+          if (-not (Test-Path (Join-Path $db "sessions.db"))) { throw "the smoke run wrote no sessions.db" }
+          $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5297" -NoNewWindow -PassThru
+          try {
+            $token = $null
+            for ($i = 0; $i -lt 30 -and -not $token; $i++) {
+              Start-Sleep -Milliseconds 500
+              $file = Join-Path $db "web-token.txt"
+              if (Test-Path $file) { $token = (Get-Content $file -Raw).Trim() }
+            }
+            $r = $null
+            for ($i = 0; $i -lt 20 -and -not $r; $i++) {
+              try { $r = Invoke-RestMethod "http://127.0.0.1:5297/api/sessions?hours=744" -Headers @{ "X-Srv-Token" = $token } } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $r) { throw "api/sessions did not answer" }
+            Write-Host "sessions: $($r.sessions | ConvertTo-Json -Compress -Depth 3)"
+            Write-Host "logons: $($r.logons.Count), backfilled: $($r.backfilled.Count) ($(($r.backfilled | Group-Object source | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))"
+            if ($r.sessions.Count -lt 1) { throw "no session rebuilt from the System log" }
+            $current = $r.sessions[-1]
+            if ($current.endKind -ne "open") { throw "the current session is not open: $($current | ConvertTo-Json -Compress)" }
+            if ($current.startKind -notin "cold", "fast", "boot", "hibernate", "sleep", "standby") { throw "the current session has no known start: $($current.startKind)" }
+            $running = @($r.backfilled | Where-Object source -eq "running")
+            if ($running.Count -lt 10) { throw "expected the processes running before collection to be backfilled" }
+            if (-not ($running | Where-Object { $_.processName -eq "svchost.exe" })) { throw "svchost.exe was not backfilled" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Sysmon one-click enable, network view, system changes
         shell: pwsh
         run: |
