@@ -156,7 +156,7 @@
 
 | 问题 | 位置 | 处理 |
 |---|---|---|
-| README 仍写“当前阶段是 M1 进行中”“还没有图形界面” | `README.md` 开头和“已知限制” | 本 PR 不改功能代码，README 在 M1 第一个 PR 里随架构说明一起更新 |
+| README 的目录结构表仍写 `Srv.Collector` 承担全部采集，没有指向下一阶段计划 | `README.md` “目录结构” | M1-1 拆项目时一起更新 |
 | pid 复用会让 `ProcessInfoCache` 在进程退出事件丢失时把新进程认成旧进程 | `ProcessInfoCache` | M2 引入 `process_key` 后解决 |
 | 网络字节（ETW）和连接明细（Sysmon）来自两个源，Sysmon 关掉时只有字节没有对端 | `EtwDiskCollector.OnNet`、`SysmonWatcher` | M2 统一到 ETW |
 | 计划任务没有管理员权限就整类不读 | `WindowsInventory.Read` | 服务以 SYSTEM 运行后解决 |
