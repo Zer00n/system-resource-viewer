@@ -81,7 +81,14 @@ public sealed class EventStore : IAsyncDisposable
 
         if (count % BatchSize == 0)
         {
-            _wake.Release();
+            try
+            {
+                _wake.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A late caller after shutdown: the row stays unwritten, nothing else to do.
+            }
         }
     }
 
