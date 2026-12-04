@@ -13,7 +13,7 @@ namespace Srv.Engine;
 /// them that kind is left out of the snapshot (and so is not compared).
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsInventory : IInventorySource
+internal sealed partial class WindowsInventory : IInventorySource
 {
     private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -29,6 +29,8 @@ internal sealed class WindowsInventory : IInventorySource
     {
         var items = new List<InventoryItem>();
         var kinds = new List<string>();
+        var facts = new List<Srv.Core.Apps.AppFacts>();
+        var runs = new List<Srv.Core.Apps.ExecutionTrace>();
         var system = ResolveContext.Current();
         var users = Users(system);
         void Add(string kind, Action<List<InventoryItem>> read)
@@ -46,7 +48,7 @@ internal sealed class WindowsInventory : IInventorySource
             }
         }
 
-        Add(InventoryKind.Software, Software);
+        Add(InventoryKind.Software, l => Software(l, facts, users, system));
         Add(InventoryKind.Service, l => Services(l, drivers: false));
         Add(InventoryKind.Driver, l => Services(l, drivers: true));
         if (CollectorSession.IsAdministrator())
@@ -75,14 +77,29 @@ internal sealed class WindowsInventory : IInventorySource
                 return i with { Flags = "unresolved" };
             }
         }).ToList();
-        return new InventorySnapshot(DateTime.UtcNow, annotated, kinds);
+
+        // What Windows remembers about runs: BAM and Prefetch are readable by administrators.
+        if (CollectorSession.IsAdministrator())
+        {
+            Bam(runs, VolumeMap.Read());
+            Prefetch(runs);
+        }
+
+        return new InventorySnapshot(DateTime.UtcNow, annotated, kinds)
+        {
+            Apps = kinds.Contains(InventoryKind.Software) ? facts : [],
+            Runs = runs,
+        };
     }
 
     /// <summary>Loaded user hives (S-1-5-21-…), each with an environment for resolving its paths.</summary>
     private static List<UserHive> Users(ResolveContext system)
     {
         var list = new List<UserHive>();
-        foreach (var sid in Registry.Users.GetSubKeyNames().Where(n => n.StartsWith("S-1-5-21-", StringComparison.Ordinal) && !n.EndsWith("_Classes", StringComparison.OrdinalIgnoreCase)))
+        // Without administrator rights other users' hives are closed: only this user's is read.
+        var self = CollectorSession.IsAdministrator() ? null : System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+        foreach (var sid in Registry.Users.GetSubKeyNames().Where(n => n.StartsWith("S-1-5-21-", StringComparison.Ordinal) && !n.EndsWith("_Classes", StringComparison.OrdinalIgnoreCase)
+            && (self is null || n.Equals(self, StringComparison.OrdinalIgnoreCase))))
         {
             string? profile = null;
             try
@@ -132,46 +149,6 @@ internal sealed class WindowsInventory : IInventorySource
         }
 
         return list;
-    }
-
-    private static void Software(List<InventoryItem> list)
-    {
-        foreach (var (hive, view, label) in new[]
-        {
-            (RegistryHive.LocalMachine, RegistryView.Registry64, "HKLM"),
-            (RegistryHive.LocalMachine, RegistryView.Registry32, "HKLM32"),
-            (RegistryHive.CurrentUser, RegistryView.Default, "HKCU"),
-        })
-        {
-            using var root = RegistryKey.OpenBaseKey(hive, view);
-            using var uninstall = root.OpenSubKey(UninstallKey);
-            if (uninstall is null)
-            {
-                continue;
-            }
-
-            foreach (var name in uninstall.GetSubKeyNames())
-            {
-                using var k = uninstall.OpenSubKey(name);
-                var display = Str(k, "DisplayName");
-                if (k is null || display is null || Int(k, "SystemComponent") == 1 || Str(k, "ParentKeyName") is not null
-                    || Str(k, "ReleaseType") is "Update" or "Hotfix" or "Security Update")
-                {
-                    continue;
-                }
-
-                var version = Str(k, "DisplayVersion");
-                var path = Str(k, "InstallLocation") ?? Str(k, "DisplayIcon")?.Split(',')[0].Trim('"') ?? Str(k, "UninstallString");
-                list.Add(new InventoryItem(
-                    InventoryKind.Software,
-                    $@"{label}\{name}",
-                    display,
-                    path,
-                    version is null ? null : "版本 " + version,
-                    Str(k, "Publisher"),
-                    InventoryParsing.InstallDate(Str(k, "InstallDate"))));
-            }
-        }
     }
 
     private static void Services(List<InventoryItem> list, bool drivers)

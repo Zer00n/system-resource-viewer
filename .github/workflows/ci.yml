@@ -465,6 +465,12 @@ jobs:
             $spe = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\srvci-fake.exe"
             New-Item -Path $spe -Force | Out-Null
             New-ItemProperty -Path $spe -Name "MonitorProcess" -Value "C:\Windows\System32\cmd.exe /c exit" -PropertyType String -Force | Out-Null
+            # M3-2: a portable program (not installed) started at logon and run once.
+            $green = Join-Path $env:RUNNER_TEMP "green\srvci-green.exe"
+            New-Item -ItemType Directory -Path (Split-Path $green) -Force | Out-Null
+            Copy-Item C:\Windows\System32\cmd.exe $green
+            New-ItemProperty -Path $run -Name "SrvCiGreen" -Value "`"$green`" /c exit" -PropertyType String -Force | Out-Null
+            & $green /c exit
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
             $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
@@ -502,6 +508,20 @@ jobs:
             Write-Host "COM handler tasks: $($com.Count), with their DLL: $($comDll.Count), e.g. $($comDll[0].key) -> $($comDll[0].target)"
             if ($com.Count -gt 0 -and $comDll.Count -eq 0) { throw "no COM handler task resolved to its DLL" }
             if (-not (Test-Path (Join-Path $db "state.db"))) { throw "state.db not written" }
+
+            # M3-2: installed apps with install time sources, and the program list as a union.
+            $apps = @(Invoke-RestMethod "$base/api/inventory/apps" -Headers $h | ForEach-Object { $_ })
+            Write-Host "apps: $($apps.Count); install time sources: $(($apps | Group-Object installTimeSource | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')"
+            Write-Host "  packaged: $(@($apps | Where-Object source -eq 'msix').Count)"
+            $apps | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.name) $($_.version) | $($_.installedUtc) $($_.installTimeSource)/$($_.installTimeConfidence) | $($_.installLocation)" }
+            if ($apps.Count -lt 3) { throw "too few installed apps: $($apps.Count)" }
+            if (@($apps | Where-Object { -not $_.installTimeSource }).Count -gt $apps.Count / 2) { throw "most apps have no install time" }
+            $programs = @(Invoke-RestMethod "$base/api/inventory/programs" -Headers $h | ForEach-Object { $_ })
+            Write-Host "programs: $($programs.Count); $(($programs | Group-Object origin | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '); with runs: $(@($programs | Where-Object runs -gt 0).Count) ($(($programs.runSources | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))"
+            $g = @($programs | Where-Object { $_.path -eq $green })
+            if ($g.Count -ne 1 -or $g[0].origin -ne "portable" -or -not ($g[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable program not listed with its startup item: $($g | ConvertTo-Json -Compress -Depth 4)" }
+            Write-Host "  green: runs=$($g[0].runs) from $($g[0].runSources -join '/') last=$($g[0].lastRunUtc)"
+            if (($programs | Where-Object { $_.path -like "C:\Windows\*" } | Select-Object -First 1).origin -ne "system") { throw "Windows programs must be 'system'" }
 
             # Removing one is a soft delete: gone from the list, still there with removed=true.
             sc.exe delete SrvCiSvc | Out-Host

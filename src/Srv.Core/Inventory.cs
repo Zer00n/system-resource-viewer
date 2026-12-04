@@ -68,7 +68,14 @@ public sealed record InventoryItem(
 /// Kinds that were read completely. A kind left out (e.g. scheduled tasks without administrator
 /// rights) is not compared, so a partial read never shows up as things being removed.
 /// </param>
-public sealed record InventorySnapshot(DateTime TakenUtc, IReadOnlyList<InventoryItem> Items, IReadOnlyCollection<string> ScannedKinds);
+public sealed record InventorySnapshot(DateTime TakenUtc, IReadOnlyList<InventoryItem> Items, IReadOnlyCollection<string> ScannedKinds)
+{
+    /// <summary>Install facts of the software items read this time (folder, key write time, MSI event…).</summary>
+    public IReadOnlyList<Apps.AppFacts> Apps { get; init; } = [];
+
+    /// <summary>Runs Windows recorded (BAM, Prefetch) and runs this program saw; merged into the stored ones.</summary>
+    public IReadOnlyList<Apps.ExecutionTrace> Runs { get; init; } = [];
+}
 
 /// <summary>"added", "removed" or "changed".</summary>
 public sealed record InventoryChange(DateTime TimeUtc, string Change, InventoryItem Item, string? OldDetail, string? OldPath);

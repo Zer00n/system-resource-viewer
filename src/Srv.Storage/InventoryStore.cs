@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Srv.Core;
+using Srv.Core.Apps;
 
 namespace Srv.Storage;
 
@@ -70,7 +71,28 @@ public sealed class InventoryStore(string dataDir)
             session     TEXT
         );
         CREATE INDEX IF NOT EXISTS ix_changes_time ON changes (time_utc);
+        CREATE TABLE IF NOT EXISTS app_facts (
+            key             TEXT PRIMARY KEY COLLATE NOCASE,
+            source          TEXT NOT NULL,
+            install_location TEXT,
+            uninstall_dir   TEXT,
+            key_write_utc   TEXT,
+            dir_created_utc TEXT,
+            msi_event_utc   TEXT
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+            path            TEXT NOT NULL COLLATE NOCASE,
+            source          TEXT NOT NULL,
+            user            TEXT NOT NULL DEFAULT '',
+            first_run_utc   TEXT NOT NULL,
+            last_run_utc    TEXT NOT NULL,
+            runs            INTEGER NOT NULL,
+            PRIMARY KEY (path, source, user)
+        );
         """;
+
+    /// <summary>Runs older than this are dropped.</summary>
+    public const int RunsRetainDays = 365;
 
     // One gate per file, so the page's scan and the collector's scan in the same process never diff at once.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Gates = new(StringComparer.OrdinalIgnoreCase);
@@ -153,6 +175,22 @@ public sealed class InventoryStore(string dataDir)
                 }
             }
 
+            if (snapshot.ScannedKinds.Contains(InventoryKind.Software) && snapshot.Apps.Count > 0)
+            {
+                Exec(c, tx, "DELETE FROM app_facts;");
+                foreach (var a in snapshot.Apps)
+                {
+                    Exec(c, tx, """
+                        INSERT OR REPLACE INTO app_facts (key, source, install_location, uninstall_dir, key_write_utc, dir_created_utc, msi_event_utc)
+                        VALUES ($k, $s, $l, $u, $w, $d, $m);
+                        """,
+                        ("$k", a.Key), ("$s", a.Source), ("$l", a.InstallLocation), ("$u", a.UninstallDir),
+                        ("$w", IsoOrNull(a.KeyWriteUtc)), ("$d", IsoOrNull(a.DirCreatedUtc)), ("$m", IsoOrNull(a.MsiEventUtc)));
+                }
+            }
+
+            AddRuns(c, tx, snapshot.Runs);
+            Exec(c, tx, "DELETE FROM runs WHERE last_run_utc < $t;", ("$t", Iso(snapshot.TakenUtc.AddDays(-RunsRetainDays))));
             Exec(c, tx, "DELETE FROM changes WHERE time_utc < $t;", ("$t", Iso(snapshot.TakenUtc.AddDays(-RetainDays))));
             if (rebaseline)
             {
@@ -263,6 +301,161 @@ public sealed class InventoryStore(string dataDir)
                 .OrderBy(i => InventoryKindIndex(i.Item.Kind)).ThenBy(i => i.Item.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
+    }
+
+    /// <summary>
+    /// Merges runs: first and last run widen; Prefetch keeps Windows' own count, ETW adds what it saw,
+    /// BAM (last run only) counts one more each time the last run moves.
+    /// </summary>
+    private static void AddRuns(SqliteConnection c, SqliteTransaction tx, IEnumerable<ExecutionTrace> runs)
+    {
+        foreach (var r in runs)
+        {
+            Exec(c, tx, """
+                INSERT INTO runs (path, source, user, first_run_utc, last_run_utc, runs) VALUES ($p, $s, $u, $f, $l, $n)
+                ON CONFLICT (path, source, user) DO UPDATE SET
+                    first_run_utc = MIN(first_run_utc, excluded.first_run_utc),
+                    runs = CASE excluded.source
+                        WHEN 'prefetch' THEN MAX(runs, excluded.runs)
+                        WHEN 'etw' THEN runs + excluded.runs
+                        ELSE runs + (excluded.last_run_utc > last_run_utc) END,
+                    last_run_utc = MAX(last_run_utc, excluded.last_run_utc);
+                """,
+                ("$p", r.Path), ("$s", r.Source), ("$u", r.User ?? string.Empty), ("$f", Iso(r.FirstRunUtc)), ("$l", Iso(r.LastRunUtc)), ("$n", (long)r.Runs));
+        }
+    }
+
+    /// <summary>Installed apps (software items) with the most trusted install time and its source.</summary>
+    public IReadOnlyList<AppEntry> Apps(bool includeRemoved = false) => AppsAndDirs(includeRemoved).Apps;
+
+    private (List<AppEntry> Apps, Dictionary<string, string?> UninstallDirs) AppsAndDirs(bool includeRemoved)
+    {
+        var apps = new List<AppEntry>();
+        var dirs = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(FilePath))
+        {
+            return (apps, dirs);
+        }
+
+        lock (Gate)
+        {
+            using var c = Open(write: false);
+            if (!HasTable(c, "app_facts"))
+            {
+                return (apps, dirs);
+            }
+
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                SELECT i.key, i.name, i.detail, i.publisher, i.date_utc, i.first_seen_utc, i.removed_utc,
+                       f.source, f.install_location, f.uninstall_dir, f.key_write_utc, f.dir_created_utc, f.msi_event_utc,
+                       (SELECT first_scan_utc FROM kinds WHERE kind = 'software')
+                FROM items i LEFT JOIN app_facts f ON f.key = i.key
+                WHERE i.kind = 'software'
+                """ + (includeRemoved ? ";" : " AND i.removed_utc IS NULL;");
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                DateTime? D(int i) => Str(r, i) is { } v ? Parse(v) : null;
+                var firstSeen = Parse(r.GetString(5));
+                var watchedSince = D(13);
+
+                // First seen counts only for what appeared after watching started, not the baseline.
+                var installed = InstallTime.Pick(
+                    watchedSince is { } w && firstSeen > w.AddMinutes(1) ? firstSeen : null,
+                    D(12), D(10), D(4), D(11));
+                var detail = Str(r, 2);
+                apps.Add(new AppEntry(
+                    r.GetString(0),
+                    r.GetString(1),
+                    detail?.StartsWith("版本 ", StringComparison.Ordinal) == true ? detail[3..] : null,
+                    Str(r, 3),
+                    Str(r, 7) ?? "uninstall",
+                    Str(r, 8),
+                    installed,
+                    firstSeen,
+                    D(6)));
+                dirs[r.GetString(0)] = Str(r, 9);
+            }
+        }
+
+        return (apps.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList(), dirs);
+    }
+
+    /// <summary>Runs known so far, per program, source and user.</summary>
+    public IReadOnlyList<ExecutionTrace> Runs()
+    {
+        if (!File.Exists(FilePath))
+        {
+            return [];
+        }
+
+        lock (Gate)
+        {
+            using var c = Open(write: false);
+            if (!HasTable(c, "runs"))
+            {
+                return [];
+            }
+
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT path, source, user, first_run_utc, last_run_utc, runs FROM runs ORDER BY last_run_utc DESC;";
+            using var r = cmd.ExecuteReader();
+            var list = new List<ExecutionTrace>();
+            while (r.Read())
+            {
+                list.Add(new ExecutionTrace(r.GetString(0), r.GetString(1), Parse(r.GetString(3)), Parse(r.GetString(4)), r.GetInt32(5), r.GetString(2) is { Length: > 0 } u ? u : null));
+            }
+
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// The program list (task book §5.1): installed apps' programs, persistence targets and run programs,
+    /// each marked installed / system / portable / unknown.
+    /// </summary>
+    public IReadOnlyList<ProgramEntry> Catalog(string systemRoot = @"C:\Windows", Func<string, bool>? fileExists = null)
+    {
+        var (apps, dirs) = AppsAndDirs(includeRemoved: false);
+        var persistence = Items().Where(i => InventoryKind.Persistence.Contains(i.Item.Kind)).Select(i => i.Item).ToList();
+        return ProgramCatalog.Build(apps, dirs, persistence, Runs(), systemRoot, fileExists);
+    }
+
+    /// <summary>A value from the meta table, or null.</summary>
+    public string? GetMeta(string key)
+    {
+        if (!File.Exists(FilePath))
+        {
+            return null;
+        }
+
+        lock (Gate)
+        {
+            using var c = Open(write: false);
+            return Meta(c, key);
+        }
+    }
+
+    public void SetMeta(string key, string value)
+    {
+        lock (Gate)
+        {
+            using var c = Open(write: true);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT OR REPLACE INTO meta (key, value) VALUES ($k, $v);";
+            cmd.Parameters.AddWithValue("$k", key);
+            cmd.Parameters.AddWithValue("$v", value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static bool HasTable(SqliteConnection c, string name)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $n;";
+        cmd.Parameters.AddWithValue("$n", name);
+        return cmd.ExecuteScalar() is not null;
     }
 
     private static int InventoryKindIndex(string kind)

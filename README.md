@@ -278,6 +278,12 @@ ORDER BY mb DESC LIMIT 10;
 
 记录保存在数据目录的 `state.db` 里（当前状态和变化日志，变化保留一年，每条变化记下发生在哪次开机），不随每天的数据库一起删除。消失的项不删，只记下消失时间，`/api/inventory/persistence?removed=true` 能查到。装了服务后只有服务写这个库。旧版本的 `inventory.db` 第一次打开时先备份到 `backup-<日期>` 再导入，导入后的第一次检查只更新状态、不记变化。AI 解读也会带上所选时段的变化。
 
+## 程序清单
+
+`/api/inventory/programs` 列出三路来源的并集：装过的软件（卸载信息和 MSIX / 商店应用）、自启动项和服务等指向的真实文件、运行过的程序（采集时录到的启动，以及 Windows 自己记的 BAM 和 Prefetch，后两者需要管理员权限，Windows Server 默认不开 Prefetch）。每个程序标明来源：属于某个已装软件的是 `installed`，Windows 目录下的是 `system`，没装过但放在普通目录的是 `portable`（多半是绿色软件），放在临时、下载、公共目录或文件已经不在的是 `unknown`。
+
+`/api/inventory/apps` 列出已装软件和它的安装时间。安装时间按可信度依次取：本程序开始监视后第一次发现的时间、MsiInstaller 的安装事件、卸载信息注册表键的最后写入时间、安装程序写的 InstallDate、安装目录的创建时间，同时返回取自哪一种（`installTimeSource`）和可信度（high / medium / low）。
+
 ## AI 解读
 
 网页上的“AI 解读”会把所选时段的汇总数据发给你配置的大模型，请它解释硬盘在忙什么、哪些后台活动值得注意、可以怎么调整。任何 OpenAI 兼容的接口都可以（OpenAI、DeepSeek、通义千问，或本机的 Ollama、LM Studio）。

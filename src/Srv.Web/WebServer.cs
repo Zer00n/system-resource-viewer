@@ -546,6 +546,25 @@ public static class WebServer
             return Results.Ok(items);
         });
 
+        // Installed apps with the install time, its source and how far it can be trusted (task book §5.2).
+        g.MapGet("/apps", (HttpRequest r) => Results.Ok(scanner.Store.Apps(includeRemoved: r.Query["removed"] == "true").Select(a => new
+        {
+            a.Key, a.Name, a.Version, a.Publisher, a.Source, a.InstallLocation,
+            installedUtc = a.Installed?.Utc, installTimeSource = a.Installed?.Source, installTimeConfidence = a.Installed?.Confidence,
+            a.FirstSeenUtc, a.RemovedUtc,
+        })));
+
+        // The program list: installed, persistence targets and run programs (task book §5.1).
+        g.MapGet("/programs", (HttpRequest r) =>
+        {
+            var origin = r.Query["origin"].ToString();
+            var windows = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows";
+            var list = scanner.Store.Catalog(windows, OperatingSystem.IsWindows() ? File.Exists : null)
+                .Where(p => origin.Length == 0 || p.Origin == origin)
+                .ToList();
+            return Results.Ok(list);
+        });
+
         g.MapPost("/scan", async (CancellationToken ct) =>
         {
             if (!scanner.Status.Available)

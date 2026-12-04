@@ -442,6 +442,28 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
 
     public static readonly TimeSpan InventoryEvery = TimeSpan.FromMinutes(15);
 
+    private const string EtwRunsUntilKey = "etw_runs_until";
+
+    /// <summary>Program starts recorded in the day files since the last scan, per program (task book §5.1, third source).</summary>
+    private (IReadOnlyList<Srv.Core.Apps.ExecutionTrace> Runs, DateTime Until) EtwRuns(InventoryStore store)
+    {
+        // Rows are committed about once a second: leave the last few seconds for the next scan.
+        var until = DateTime.UtcNow.AddSeconds(-10);
+        var since = DateTime.TryParse(store.GetMeta(EtwRunsUntilKey), System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind, out var s) ? s : until.AddDays(-14);
+        if (options.DataDir is null)
+        {
+            return ([], until);
+        }
+
+        var runs = new Srv.Storage.Events.EventReader(options.DataDir).ProcessEvents(since, until, 200_000)
+            .Where(e => e.Kind == "start" && e.Image is { Length: > 3 } i && i[1] == ':')
+            .GroupBy(e => e.Image!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new Srv.Core.Apps.ExecutionTrace(g.Key, Srv.Core.Apps.ExecutionSource.Etw, g.Min(e => e.TimeUtc), g.Max(e => e.TimeUtc), g.Count()))
+            .ToList();
+        return (runs, until);
+    }
+
     private async Task RunInventory(InventoryStore store, SemaphoreSlim wake, CancellationToken ct)
     {
         try
@@ -451,7 +473,10 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             {
                 try
                 {
-                    var result = store.Record(await Task.Run(WindowsInventory.Read, ct));
+                    var snapshot = await Task.Run(WindowsInventory.Read, ct);
+                    var (etwRuns, until) = EtwRuns(store);
+                    var result = store.Record(snapshot with { Runs = [.. snapshot.Runs, .. etwRuns] });
+                    store.SetMeta(EtwRunsUntilKey, until.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
                     Update(st => st with { InventoryUtc = result.TimeUtc, InventoryItems = result.Items });
                     Console.WriteLine($"Inventory: {result.Items} items, {result.Changes.Count} changes"
                         + (result.BaselineKinds.Count > 0 ? $" (new baseline: {string.Join(", ", result.BaselineKinds)})" : string.Empty));
