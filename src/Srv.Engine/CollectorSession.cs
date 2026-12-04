@@ -197,6 +197,17 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             }
         }
 
+        // Targeted watchers (persistence keys, startup/task folders, new executables, service/task/MSI/Defender
+        // log events) into watch_events. Log bookmarks live in sessions.db.
+        using var watchers = events is null ? null : new TargetedWatchers(
+            c => events.Add(new WatchEventRow(c.TimeUtc, c.Area, c.Operation, c.Target, null, c.Image, c.Detail)),
+            options.DataDir is null ? null : new SessionStore(options.DataDir));
+        if (watchers is not null)
+        {
+            watchers.Start();
+            Console.WriteLine($"Watchers: registry, files and event logs" + (watchers.Problems.Count > 0 ? $" ({watchers.Problems.Count} places not watched: {string.Join("; ", watchers.Problems.Take(3))})" : string.Empty));
+        }
+
         // Session boundaries from the System log, and what was already running before collection began.
         var sessions = options.DataDir is null ? null : new SessionTracker(new SessionStore(options.DataDir), options.SysmonChannel);
         if (sessions is not null)

@@ -186,6 +186,10 @@ public static class WebServer
             ? Results.Ok(Filter(events.Beacons(from, to, Int(r, "limit", 5000, 1, 10_000)), r, b => b.Image, b => b.RemoteAddress))
             : problem);
 
+        api.MapGet("/events/watch", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
+            ? Results.Ok(Filter(events.WatchEvents(from, to, Int(r, "limit", 5000, 1, 10_000)), r, w => w.Image, w => w.Target + " " + w.Detail)
+                .Where(w => r.Query["area"].ToString() is not { Length: > 0 } area || w.Area.Equals(area, StringComparison.OrdinalIgnoreCase)).ToList())
+            : problem);
         api.MapGet("/events/minutes", (HttpRequest r) => Range(r, out var from, out var to, out var problem)
             ? Results.Ok(Filter(events.MinuteMetrics(from, to, Int(r, "limit", 20_000, 1, 100_000)), r, m => m.Image, m => m.Image))
             : problem);
