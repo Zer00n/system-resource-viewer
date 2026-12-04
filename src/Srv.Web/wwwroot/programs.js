@@ -40,6 +40,8 @@
       case 'unsigned': return '<span class="sig bad">未签名</span>';
       case 'invalid': return '<span class="sig bad">签名无效</span>';
       case 'untrusted': return `<span class="sig bad">签名不受信任</span>${p.signer ? ` ${esc(p.signer)}` : ''}`;
+      case 'revoked': return `<span class="sig bad">证书已吊销</span>${p.signer ? ` ${esc(p.signer)}` : ''}`;
+      case 'expired': return `<span class="sig bad">证书已过期</span>${p.signer ? ` ${esc(p.signer)}` : ''}`;
       case 'unknown': return '<span class="sig">无法检查</span>';
       default: return '<span class="sig">检查中</span>';
     }
@@ -48,6 +50,9 @@
   /** @param {Profile} p */
   const isNew = (p) => !p.baseline;
 
+  /** @param {Profile} p */
+  const badSig = (p) => ['unsigned', 'invalid', 'untrusted', 'revoked', 'expired'].includes(p.signature || '');
+
   /** Small tags for other tables. @param {string|null|undefined} path */
   function tags(path) {
     const p = profile(path);
@@ -55,7 +60,7 @@
     let t = '';
     if (p.mark === 'suspicious') t += ' <span class="tag tag-suspicious">可疑</span>';
     if (p.mark === 'known') t += ' <span class="tag">已知</span>';
-    if (p.signature === 'unsigned' || p.signature === 'invalid' || p.signature === 'untrusted') t += ' <span class="tag tag-unsigned">未签名</span>';
+    if (badSig(p)) t += ` <span class="tag tag-unsigned">${p.signature === 'unsigned' ? '未签名' : '签名异常'}</span>`;
     if (isNew(p) && range && Date.parse(p.firstSeenUtc) >= range.from.getTime()) t += ' <span class="tag tag-new">新</span>';
     return t;
   }
@@ -96,7 +101,7 @@
     const q = search.value.trim().toLowerCase();
     let list = shown;
     if (filter === 'new') list = list.filter(isNew);
-    else if (filter === 'unsigned') list = list.filter((p) => p.signature === 'unsigned' || p.signature === 'invalid' || p.signature === 'untrusted');
+    else if (filter === 'unsigned') list = list.filter(badSig);
     else if (filter === 'suspicious') list = list.filter((p) => p.mark === 'suspicious');
     else if (filter === 'known') list = list.filter((p) => p.mark === 'known');
     if (q) list = list.filter((p) => `${p.name} ${p.path} ${p.company || ''} ${p.signer || ''}`.toLowerCase().includes(q));

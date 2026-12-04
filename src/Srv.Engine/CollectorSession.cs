@@ -102,7 +102,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         var net = new NetCounter();
         var io = new IoCounter();
         using var etw = new EtwDiskCollector(aggregator, processes, files, net, io);
-        etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
+        etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes), imageLoads: options.DataDir is not null);
         _etw = etw;
         using var sampler = new WindowsResourceSampler();
         var tracker = new ResourceTracker(Environment.ProcessorCount);
@@ -148,6 +148,16 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                 var f = t.Kind == "start" ? facts!.Get(t.Image) : null;
                 events.Add(new ProcessEventRow(t.TimeUtc, t.Kind, t.ProcessKey, t.ParentKey, t.ProcessId, t.ParentProcessId, t.Image, t.CommandLine,
                     null, t.SessionId, null, f?.OriginalFileName, f?.Sha256, f?.Signer, f?.SignStatus, "etw", t.ExitCode));
+            };
+        }
+
+        // Side-load candidates (task book §6.3 SIDELOAD_UNSIGNED_SYSDLL); their signatures are checked when scoring.
+        if (events is not null)
+        {
+            etw.SideLoad += (time, pid, image, dll) =>
+            {
+                events.Add(new ImageLoadRow(time, lineage.KeyOf(pid), image, dll));
+                facts!.Get(dll);
             };
         }
 
@@ -199,8 +209,23 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
 
         // Targeted watchers (persistence keys, startup/task folders, new executables, service/task/MSI/Defender
         // log events) into watch_events. Log bookmarks live in sessions.db.
+        // A watched change to a persistence point brings the next inventory comparison forward (task book §5.7).
+        var inventoryWake = new SemaphoreSlim(0, 1);
         using var watchers = events is null ? null : new TargetedWatchers(
-            c => events.Add(new WatchEventRow(c.TimeUtc, c.Area, c.Operation, c.Target, null, c.Image, c.Detail)),
+            c =>
+            {
+                events.Add(new WatchEventRow(c.TimeUtc, c.Area, c.Operation, c.Target, null, c.Image, c.Detail));
+                if (c.Area is "registry" or "service" or "task" || (c.Area == "file" && Srv.Core.Watch.FileWatchRules.IsStartupOrTasks(c.Target)))
+                {
+                    try
+                    {
+                        inventoryWake.Release();
+                    }
+                    catch (SemaphoreFullException)
+                    {
+                    }
+                }
+            },
             options.DataDir is null ? null : new SessionStore(options.DataDir));
         if (watchers is not null)
         {
@@ -259,6 +284,12 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         using var ringStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var ringLoop = Task.Run(() => RunRing(ring, minutes, processes, io, events, ringStop.Token), CancellationToken.None);
         _ring = ring;
+
+        // Inventory of software and persistence points into state.db: at start, every 15 minutes, and soon
+        // after a watcher saw a change.
+        var inventoryLoop = options.DataDir is null || !OperatingSystem.IsWindows()
+            ? Task.CompletedTask
+            : Task.Run(() => RunInventory(new InventoryStore(options.DataDir), inventoryWake, ringStop.Token), CancellationToken.None);
 
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
@@ -390,6 +421,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             SaveNetwork(all: true);
             ringStop.Cancel();
             await ringLoop;
+            await inventoryLoop;
             foreach (var m in minutes.TakeFinished(DateTime.UtcNow, all: true))
             {
                 events?.Add(new MinuteMetricRow(m.MinuteUtc, m.Image, m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes));
@@ -402,6 +434,11 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             // Stop the kernel session before the file-facts worker, the watchers and the event store
             // are disposed, so no ETW callback reaches them afterwards.
             etw.Dispose();
+            if (etw.DllLoadsSeen > 0 || events is not null)
+            {
+                Console.WriteLine($"DLL loads seen: {etw.DllLoadsSeen}, side-load candidates: {etw.SideLoadsFound}; last from outside Windows: {etw.LastOutsideLoad ?? "none"}");
+            }
+
             sysmon?.Dispose();
             jsonl?.Dispose();
             Update(s => s with { Running = false });
@@ -416,6 +453,72 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         }
 
         Console.WriteLine("Collection stopped.");
+    }
+
+    public static readonly TimeSpan InventoryEvery = TimeSpan.FromMinutes(15);
+
+    private const string EtwRunsUntilKey = "etw_runs_until";
+
+    /// <summary>Program starts recorded in the day files since the last scan, per program (task book §5.1, third source).</summary>
+    private (IReadOnlyList<Srv.Core.Apps.ExecutionTrace> Runs, DateTime Until) EtwRuns(InventoryStore store)
+    {
+        // Rows are committed about once a second: leave the last few seconds for the next scan.
+        var until = DateTime.UtcNow.AddSeconds(-10);
+        var since = DateTime.TryParse(store.GetMeta(EtwRunsUntilKey), System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind, out var s) ? s : until.AddDays(-14);
+        if (options.DataDir is null)
+        {
+            return ([], until);
+        }
+
+        var runs = new Srv.Storage.Events.EventReader(options.DataDir).ProcessEvents(since, until, 200_000)
+            .Where(e => e.Kind == "start" && e.Image is { Length: > 3 } i && i[1] == ':')
+            .GroupBy(e => e.Image!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new Srv.Core.Apps.ExecutionTrace(g.Key, Srv.Core.Apps.ExecutionSource.Etw, g.Min(e => e.TimeUtc), g.Max(e => e.TimeUtc), g.Count()))
+            .ToList();
+        return (runs, until);
+    }
+
+    private async Task RunInventory(InventoryStore store, SemaphoreSlim wake, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var snapshot = await Task.Run(WindowsInventory.Read, ct);
+                    var (etwRuns, until) = EtwRuns(store);
+                    var result = store.Record(snapshot with { Runs = [.. snapshot.Runs, .. etwRuns] });
+                    store.SetMeta(EtwRunsUntilKey, until.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+                    Update(st => st with { InventoryUtc = result.TimeUtc, InventoryItems = result.Items });
+                    Console.WriteLine($"Inventory: {result.Items} items, {result.Changes.Count} changes"
+                        + (result.BaselineKinds.Count > 0 ? $" (new baseline: {string.Join(", ", result.BaselineKinds)})" : string.Empty));
+                    foreach (var c in result.Changes.Take(20))
+                    {
+                        Console.WriteLine($"  {c.Change} {c.Item.Kind} {c.Item.Name}: {c.Item.Path}");
+                    }
+                }
+                catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    Console.Error.WriteLine("Inventory failed: " + e.Message);
+                }
+
+                // Wait for the next round or a watcher; then let a burst of changes (an installer) settle.
+                if (await wake.WaitAsync(InventoryEvery, ct))
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    while (wake.CurrentCount > 0)
+                    {
+                        await wake.WaitAsync(ct);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private static async Task RunRing(MetricRing ring, MinuteRollup minutes, ProcessInfoCache processes, IoCounter io, EventStore? events, CancellationToken ct)

@@ -125,6 +125,35 @@ jobs:
           if ($LASTEXITCODE -ne 1) { throw "missing data folder should exit with 1, got $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
+      - name: Native signature check (System32)
+        shell: pwsh
+        run: |
+          # M4-1: WinVerifyTrust plus catalogs. A System32 file we call anything but valid must also fail
+          # Get-AuthenticodeSignature, otherwise it is a false positive.
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $dirs = @("$env:SystemRoot\System32", "$env:SystemRoot\System32\drivers")
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $rows = @(& $exe sigcheck --json @dirs | Out-String | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0) { throw "sigcheck failed with $LASTEXITCODE" }
+          $sw.Stop()
+          $rows | Group-Object status | ForEach-Object { Write-Host "  $($_.Name): $($_.Count)" }
+          Write-Host ("{0} files in {1:N1} s, catalog-signed: {2}" -f $rows.Count, $sw.Elapsed.TotalSeconds, @($rows | Where-Object catalog).Count)
+          if ($rows.Count -lt 500) { throw "too few files checked: $($rows.Count)" }
+          $valid = @($rows | Where-Object status -eq "valid")
+          if ($valid.Count -lt $rows.Count * 0.9) { throw "only $($valid.Count) of $($rows.Count) valid" }
+          if (@($valid | Where-Object { -not $_.thumbprint -or -not $_.signer }).Count -gt 0) { throw "valid signatures without signer or thumbprint" }
+          $k32 = $rows | Where-Object { $_.path -like "*\System32\kernel32.dll" }
+          if ($k32.status -ne "valid" -or $k32.signer -notlike "*Microsoft*") { throw "kernel32.dll: $($k32 | ConvertTo-Json -Compress)" }
+          $notepad = $rows | Where-Object { $_.path -like "*\System32\notepad.exe" }
+          Write-Host "notepad.exe: $($notepad | ConvertTo-Json -Compress)"
+          $wrong = @()
+          foreach ($r in $rows | Where-Object status -ne "valid") {
+            $ps = (Get-AuthenticodeSignature -LiteralPath $r.path).Status
+            Write-Host "  $($r.status) 0x$($r.code) (PowerShell: $ps) $($r.path)"
+            if ($ps -eq "Valid") { $wrong += $r }
+          }
+          if ($wrong.Count -gt 0) { throw "$($wrong.Count) files we call not valid are valid to Get-AuthenticodeSignature" }
+
       - name: Web UI
         shell: pwsh
         run: |
@@ -209,7 +238,7 @@ jobs:
             $clean = Invoke-RestMethod "$base/api/health/cleanup" -Method Post -Headers $h
             if (-not $clean.cleanup.manual) { throw "manual cleanup did not run" }
 
-            # Program profiles: the signature check runs through PowerShell.
+            # Program profiles: native signature check, thumbprint and hash.
             $null = Invoke-RestMethod "$base/api/programs/refresh" -Method Post -Headers $h -TimeoutSec 300
             $list = Invoke-RestMethod "$base/api/programs?from=$from&to=$to" -Headers $h
             Write-Host "programs: $($list.programs.Count), status: $($list.status | ConvertTo-Json -Compress)"
@@ -217,6 +246,7 @@ jobs:
             if ($list.programs.Count -lt 1) { throw "no programs profiled" }
             $signed = @($list.programs | Where-Object signature -eq "valid")
             if ($signed.Count -lt 1) { throw "no program has a valid signature" }
+            if (-not $signed[0].detail.thumbprint -or -not $signed[0].detail.sha256) { throw "signed program without thumbprint or hash: $($signed[0] | ConvertTo-Json -Compress -Depth 3)" }
             $own = @($list.programs | Where-Object { $_.path -like "*srv-collector.exe" })
             if ($own.Count -eq 1 -and $own[0].signature -ne "unsigned") { throw "srv-collector.exe should be unsigned, got $($own[0].signature)" }
             $mark = Invoke-RestMethod "$base/api/programs/mark" -Method Put -ContentType "application/json" -Headers $h -Body (@{ path = $signed[0].path; mark = "known" } | ConvertTo-Json)
@@ -446,6 +476,51 @@ jobs:
             New-ItemProperty -Path $run -Name "SrvCiStartup" -Value "C:\Windows\System32\notepad.exe" -PropertyType String -Force | Out-Null
             Register-ScheduledTask -TaskName "SrvCiTask" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
               -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(1)) | Out-Null
+            # M3-1 persistence points: a startup item switched off in Task Manager, a service with an unquoted
+            # path and an account, a hidden logon task as SYSTEM, an IFEO debugger and a SilentProcessExit monitor.
+            New-ItemProperty -Path $run -Name "SrvCiOff" -Value "C:\Windows\System32\notepad.exe /off" -PropertyType String -Force | Out-Null
+            $approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+            if (-not (Test-Path $approved)) { New-Item -Path $approved -Force | Out-Null }
+            New-ItemProperty -Path $approved -Name "SrvCiOff" -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null
+            New-Item -ItemType Directory -Path "C:\Program Files\Srv Ci" -Force | Out-Null
+            Copy-Item C:\Windows\System32\cmd.exe "C:\Program Files\Srv Ci\svc.exe"
+            sc.exe create SrvCiSvc binPath= "C:\Program Files\Srv Ci\svc.exe -k ci" start= demand | Out-Host
+            Register-ScheduledTask -TaskName "SrvCiHidden" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
+              -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings (New-ScheduledTaskSettingsSet -Hidden) `
+              -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest) | Out-Null
+            $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\srvci-fake.exe"
+            New-Item -Path $ifeo -Force | Out-Null
+            New-ItemProperty -Path $ifeo -Name "Debugger" -Value "C:\Windows\System32\notepad.exe" -PropertyType String -Force | Out-Null
+            New-ItemProperty -Path $ifeo -Name "GlobalFlag" -Value 0x200 -PropertyType DWord -Force | Out-Null
+            $spe = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\srvci-fake.exe"
+            New-Item -Path $spe -Force | Out-Null
+            New-ItemProperty -Path $spe -Name "MonitorProcess" -Value "C:\Windows\System32\cmd.exe /c exit" -PropertyType String -Force | Out-Null
+            # M3-2: a portable program (not installed) started at logon and run once.
+            $green = Join-Path $env:RUNNER_TEMP "green\srvci-green.exe"
+            New-Item -ItemType Directory -Path (Split-Path $green) -Force | Out-Null
+            Copy-Item C:\Windows\System32\cmd.exe $green
+            New-ItemProperty -Path $run -Name "SrvCiGreen" -Value "`"$green`" /c exit" -PropertyType String -Force | Out-Null
+            & $green /c exit
+            New-ItemProperty -Path $run -Name "SrvCiGone" -Value "C:\SrvCiGone\gone.exe /x" -PropertyType String -Force | Out-Null
+            # M3-4 P1 points: WMI subscription, firewall rule, URL protocol, context-menu handler with a per-user COM server, PATH folders.
+            $filter = New-CimInstance -Namespace root/subscription -ClassName __EventFilter -Property @{ Name = "SrvCiFilter"; EventNamespace = "root\cimv2"; QueryLanguage = "WQL"; Query = "SELECT * FROM __InstanceModificationEvent WITHIN 3600 WHERE TargetInstance ISA 'Win32_LocalTime' AND TargetInstance.Hour = 3" }
+            $consumer = New-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer -Property @{ Name = "SrvCiConsumer"; CommandLineTemplate = "`"$green`" /c exit" }
+            New-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding -Property @{ Filter = [ref]$filter; Consumer = [ref]$consumer } | Out-Null
+            New-NetFirewallRule -DisplayName "SrvCiFw" -Program $green -Direction Inbound -Action Allow -Protocol TCP -LocalPort 50999 | Out-Null
+            $proto = "HKCU:\Software\Classes\srvci"
+            New-Item -Path "$proto\shell\open\command" -Force | Out-Null
+            Set-ItemProperty -Path $proto -Name "URL Protocol" -Value ""
+            Set-ItemProperty -Path "$proto\shell\open\command" -Name "(default)" -Value "`"$green`" /c echo %1"
+            $dll = Join-Path (Split-Path $green) "srvci-menu.dll"
+            Copy-Item C:\Windows\System32\shell32.dll $dll
+            $clsid = "{5E1F0C2A-6B7D-4C1E-9A3B-0D2C4E6F8A10}"
+            New-Item -Path "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32" -Force | Out-Null
+            Set-ItemProperty -Path "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32" -Name "(default)" -Value $dll
+            New-Item -Path "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\SrvCiMenu" -Force | Out-Null
+            Set-ItemProperty -Path "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\SrvCiMenu" -Name "(default)" -Value $clsid
+            New-Item -ItemType Directory -Path "C:\SrvCiPath" -Force | Out-Null
+            [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "Machine") + ";C:\SrvCiPath", "Machine")
+            [Environment]::SetEnvironmentVariable("Path", ([Environment]::GetEnvironmentVariable("Path", "User") + ";" + (Split-Path $green)).TrimStart(";"), "User")
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
             $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
@@ -453,9 +528,212 @@ jobs:
             Write-Host "watched: $(($inv.kinds | ForEach-Object { "$($_.kind) $($_.count)" }) -join ', ')"
             foreach ($c in $inv.changes) { Write-Host "  $($c.change) $($c.item.kind): $($c.item.name) | $($c.item.path) | $($c.item.detail)" }
             $seen = @($inv.changes | Where-Object change -eq "added" | ForEach-Object { "$($_.item.kind):$($_.item.key)" })
-            foreach ($want in "service:Sysmon", "driver:SysmonDrv", "startup:HKCU\Run\SrvCiStartup", "task:\SrvCiTask") {
-              if (-not ($seen -contains $want)) { throw "expected '$want' among added items: $($seen -join ', ')" }
+            foreach ($want in "service:Sysmon", "driver:SysmonDrv", "startup:HKU\S-1-5-21-*\Run\SrvCiStartup", "task:\SrvCiTask", "service:SrvCiSvc",
+                "task:\SrvCiHidden", "ifeo:IFEO\srvci-fake.exe\Debugger", "ifeo:SilentProcessExit\srvci-fake.exe") {
+              if (-not ($seen | Where-Object { $_ -like $want })) { throw "expected '$want' among added items: $($seen -join ', ')" }
             }
+
+            $pers = @(Invoke-RestMethod "$base/api/inventory/persistence" -Headers $h | ForEach-Object { $_ })
+            Write-Host "persistence: $($pers.Count) items"
+            foreach ($p in $pers | Where-Object { $_.key -match "SrvCi|srvci" }) {
+              Write-Host "  $($p.kind) $($p.key) | on=$($p.enabled) | target=$($p.target) | flags=$($p.flags) | $($p.detail)"
+            }
+            function One($kind, $like) {
+              $x = @($pers | Where-Object { $_.kind -eq $kind -and $_.key -like $like })
+              if ($x.Count -ne 1) { throw "expected one $kind like '$like', got $($x.Count)" }
+              $x[0]
+            }
+            $off = One "startup" "*\Run\SrvCiOff"
+            if ($off.enabled -ne $false -or $off.detail -notmatch "已禁用") { throw "StartupApproved 03 must read as switched off (T2): $($off | ConvertTo-Json -Compress)" }
+            if ((One "startup" "*\Run\SrvCiStartup").enabled -ne $true) { throw "a startup item without StartupApproved must be on" }
+            $svc = One "service" "SrvCiSvc"
+            if ($svc.target -ne "C:\Program Files\Srv Ci\svc.exe" -or $svc.flags -notmatch "unquoted_path" -or $svc.detail -notmatch "以 SYSTEM 运行") { throw "service target/flags/account wrong: $($svc | ConvertTo-Json -Compress)" }
+            $task = One "task" "\SrvCiHidden"
+            if ($task.flags -notmatch "hidden" -or $task.detail -notmatch "登录时" -or $task.detail -notmatch "SYSTEM 最高权限") { throw "hidden logon task details wrong: $($task | ConvertTo-Json -Compress)" }
+            if ((One "ifeo" "IFEO\srvci-fake.exe\Debugger").target -ne "C:\Windows\System32\notepad.exe") { throw "IFEO debugger target wrong" }
+            if ((One "ifeo" "SilentProcessExit\srvci-fake.exe").enabled -ne $true) { throw "SilentProcessExit with GlobalFlag 0x200 must be on" }
+            if (@(Invoke-RestMethod "$base/api/inventory/persistence?enabledOnly=true" -Headers $h | ForEach-Object { $_ } | Where-Object { $_.key -like "*SrvCiOff" }).Count -ne 0) { throw "enabledOnly must leave out switched-off items" }
+            $com = @($pers | Where-Object { $_.kind -eq "task" -and $_.flags -match "com_handler" })
+            $comDll = @($com | Where-Object { $_.target -match "\.dll$" })
+            Write-Host "COM handler tasks: $($com.Count), with their DLL: $($comDll.Count), e.g. $($comDll[0].key) -> $($comDll[0].target)"
+            if ($com.Count -gt 0 -and $comDll.Count -eq 0) { throw "no COM handler task resolved to its DLL" }
+            if (-not (Test-Path (Join-Path $db "state.db"))) { throw "state.db not written" }
+
+            # M3-2: installed apps with install time sources, and the program list as a union.
+            $apps = @(Invoke-RestMethod "$base/api/inventory/apps" -Headers $h | ForEach-Object { $_ })
+            Write-Host "apps: $($apps.Count); install time sources: $(($apps | Group-Object installTimeSource | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')"
+            Write-Host "  packaged: $(@($apps | Where-Object source -eq 'msix').Count)"
+            $apps | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.name) $($_.version) | $($_.installedUtc) $($_.installTimeSource)/$($_.installTimeConfidence) | $($_.installLocation)" }
+            if ($apps.Count -lt 3) { throw "too few installed apps: $($apps.Count)" }
+            if (@($apps | Where-Object { -not $_.installTimeSource }).Count -gt $apps.Count / 2) { throw "most apps have no install time" }
+            $programs = @(Invoke-RestMethod "$base/api/inventory/programs" -Headers $h | ForEach-Object { $_ })
+            Write-Host "programs: $($programs.Count); $(($programs | Group-Object origin | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '); with runs: $(@($programs | Where-Object runs -gt 0).Count) ($(($programs.runSources | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))"
+            $g = @($programs | Where-Object { $_.path -eq $green })
+            if ($g.Count -ne 1 -or $g[0].origin -ne "portable" -or -not ($g[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable program not listed with its startup item: $($g | ConvertTo-Json -Compress -Depth 4)" }
+            Write-Host "  green: runs=$($g[0].runs) from $($g[0].runSources -join '/') last=$($g[0].lastRunUtc)"
+            if (($programs | Where-Object { $_.path -like "C:\Windows\*" } | Select-Object -First 1).origin -ne "system") { throw "Windows programs must be 'system'" }
+
+            # M3-4: the P1 points are read, with targets and flags.
+            Write-Host "P1 kinds: $(($pers | Where-Object { $_.kind -in 'wmi','appx_startup','shell_ext','com','url_protocol','firewall','path' } | Group-Object kind | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')"
+            Write-Host "tasks hidden in the cache: $(@($pers | Where-Object { $_.kind -eq 'task' -and $_.flags -match 'no_sd' }).Count), cache only: $(@($pers | Where-Object { $_.kind -eq 'task' -and $_.flags -match 'no_file' }).Count)"
+            foreach ($want in "wmi:*SrvCiConsumer*", "url_protocol:HKU\S-1-5-21-*\srvci", "shell_ext:HKU\S-1-5-21-*\*\SrvCiMenu", "com:HKU\S-1-5-21-*\CLSID\$clsid", "path:HKLM\PATH\C:\SrvCiPath") {
+              if (-not ($seen | Where-Object { $_ -like $want })) { throw "expected '$want' among added items" }
+            }
+            $wmi = @($pers | Where-Object { $_.kind -eq "wmi" -and $_.key -like "*SrvCiConsumer*" })
+            if ($wmi.Count -ne 1 -or $wmi[0].target -ne $green -or $wmi[0].detail -notmatch "Win32_LocalTime") { throw "WMI subscription wrong: $($wmi | ConvertTo-Json -Compress)" }
+            $fw = @($pers | Where-Object { $_.kind -eq "firewall" -and $_.name -eq "SrvCiFw" })
+            if ($fw.Count -ne 1 -or $fw[0].target -ne $green -or $fw[0].enabled -ne $true -or $fw[0].detail -notmatch "50999") { throw "firewall rule wrong: $($fw | ConvertTo-Json -Compress)" }
+            if ((One "url_protocol" "*\srvci").target -ne $green) { throw "URL protocol target wrong" }
+            if ((One "shell_ext" "*\SrvCiMenu").target -ne $dll) { throw "context menu handler DLL wrong" }
+            if ((One "path" "HKLM\PATH\C:\SrvCiPath").flags -notmatch "user_writable") { throw "a machine PATH folder users can change must be flagged" }
+            if (-not ($pers | Where-Object { $_.kind -eq "path" -and $_.key -like "HKU\*" -and $_.target -eq (Split-Path $green) })) { throw "user PATH folder not listed" }
+
+            # M3-3: programs grouped into applications with their startup items and services; orphans.
+            $cl = Invoke-RestMethod "$base/api/inventory/clusters" -Headers $h
+            $capps = @($cl.apps | ForEach-Object { $_ })
+            Write-Host "applications: $($capps.Count); $(($capps | Group-Object origin | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '); user-writable: $(@($capps | Where-Object userWritable).Count); orphans: $(@($cl.orphans).Count)"
+            foreach ($o in @($cl.orphans) | Select-Object -First 15) { Write-Host "  orphan $($o.kind) $($o.name): $($o.reason) | $($o.path)" }
+            $ga = @($capps | Where-Object { $_.programs -contains $green })
+            if ($ga.Count -ne 1 -or $ga[0].origin -ne "portable" -or -not $ga[0].userWritable -or -not ($ga[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable app not grouped with its startup item: $($ga | ConvertTo-Json -Compress -Depth 4)" }
+            $kindsOfGreen = @($ga[0].persistence | ForEach-Object { $_.kind } | Sort-Object -Unique)
+            Write-Host "  green app is started by: $($kindsOfGreen -join ', ')"
+            foreach ($k in "startup", "wmi", "firewall", "url_protocol") { if ($kindsOfGreen -notcontains $k) { throw "green app is missing its $k entry" } }
+            $sa = @($capps | Where-Object { $_.root -eq "C:\Program Files\Srv Ci" })
+            if ($sa.Count -ne 1 -or $sa[0].userWritable -or -not ($sa[0].persistence | Where-Object key -eq "SrvCiSvc")) { throw "service program not grouped under its folder: $($sa | ConvertTo-Json -Compress -Depth 4)" }
+            if (-not (@($cl.orphans) | Where-Object { $_.key -like "*SrvCiGone" })) { throw "a startup item whose program is gone must be an orphan" }
+            if (-not ($capps | Where-Object { $_.origin -eq "installed" -and $_.persistence.Count -gt 0 })) { Write-Host "::notice::no installed app with a service or startup item on this runner" }
+
+            # Removing one is a soft delete: gone from the list, still there with removed=true.
+            sc.exe delete SrvCiSvc | Out-Host
+            $null = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+            if (@(Invoke-RestMethod "$base/api/inventory/persistence?kind=service" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc").Count -ne 0) { throw "deleted service still listed" }
+            $gone = @(Invoke-RestMethod "$base/api/inventory/persistence?kind=service&removed=true" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc")
+            if ($gone.Count -ne 1 -or -not $gone[0].removedUtc) { throw "deleted service must be kept as removed" }
+
+            # M3-5: compare with Sysinternals autorunsc (downloaded here, never shipped).
+            ./build/autoruns-compare.ps1 -Base $base -Token $token
+            if ($LASTEXITCODE -ne 0) { throw "autoruns comparison failed" }
+
+            # M4-2: harmless simulation. Copies of Windows files with one byte changed (so their catalog or
+            # embedded signature no longer matches), odd names and places, and persistence points that use them.
+            # Nothing here runs; the files are only read.
+            $m4 = "C:\Users\Public\SrvCi M4"
+            New-Item -ItemType Directory -Path $m4 -Force | Out-Null
+            function Tampered($from, $to) {
+              # One byte changed in the middle: the hash no longer matches the catalog or the embedded signature.
+              $b = [IO.File]::ReadAllBytes($from); $i = [int]($b.Length / 2); $b[$i] = $b[$i] -bxor 0xFF
+              [IO.File]::WriteAllBytes($to, $b)
+            }
+            $note = "$env:SystemRoot\System32\notepad.exe"
+            Tampered $note "$m4\svchost.exe"
+            Tampered $note "$m4\scvhost.exe"
+            Tampered $note "$m4\invoice.pdf.exe"
+            Tampered $note "$m4\AnyDesk.exe"
+            $rtlo = "$m4\srvci" + [char]0x202E + "txt.exe"
+            Tampered $note $rtlo
+            $signedExe = (Get-Command dotnet).Source
+            Write-Host "embedded-signed sample: $signedExe $((Get-AuthenticodeSignature $signedExe).Status)"
+            Tampered $signedExe "$m4\dotnet-bad.exe"
+            Tampered "$env:SystemRoot\System32\drivers\null.sys" "$m4\srvci.sys"
+            foreach ($n in "svchost", "scvhost", "invoice.pdf", "AnyDesk", "dotnet-bad") {
+              New-ItemProperty -Path $run -Name "SrvCiM4_$n" -Value "`"$m4\$n.exe`"" -PropertyType String -Force | Out-Null
+            }
+            New-ItemProperty -Path $run -Name "SrvCiM4_rtlo" -Value "`"$rtlo`"" -PropertyType String -Force | Out-Null
+            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("exit"))
+            New-ItemProperty -Path $run -Name "SrvCiM4_blob" -Value "powershell.exe -NoProfile -EncodedCommand $enc" -PropertyType String -Force | Out-Null
+            sc.exe create SrvCiM4Svc binPath= "$m4\svchost.exe -k ci" start= demand | Out-Host
+            sc.exe create SrvCiM4Drv type= kernel binPath= "$m4\srvci.sys" start= demand | Out-Host
+            # A task hidden the way malware hides it: its SD value removed from the task cache (needs SYSTEM).
+            Register-ScheduledTask -TaskName "SrvCiNoSd" -Action (New-ScheduledTaskAction -Execute "$m4\svchost.exe") -Trigger (New-ScheduledTaskTrigger -AtLogOn) | Out-Null
+            $treeKey = "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\SrvCiNoSd"
+            Register-ScheduledTask -TaskName "SrvCiStripSd" -Action (New-ScheduledTaskAction -Execute "reg.exe" -Argument "delete `"$treeKey`" /v SD /f") `
+              -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest) | Out-Null
+            Start-ScheduledTask -TaskName "SrvCiStripSd"
+            Start-Sleep -Seconds 5
+            Write-Host "SD left on SrvCiNoSd: $((Get-ItemProperty "Registry::$treeKey" -ErrorAction SilentlyContinue).SD -ne $null)"
+            Unregister-ScheduledTask -TaskName "SrvCiStripSd" -Confirm:$false
+            $exclusion = $false
+            try { Add-MpPreference -ExclusionPath "C:\SrvCiExcluded" -ErrorAction Stop; $exclusion = $true } catch { Write-Host "::notice::Defender exclusion not added: $($_.Exception.Message)" }
+
+            # M4-3: activity for the process, command-line, network and side-load rules, seen by the collector.
+            $act = Join-Path $env:RUNNER_TEMP "srvci-m43"
+            New-Item -ItemType Directory -Path $act -Force | Out-Null
+            Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\WINWORD.EXE"
+            Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\svchost.exe"
+            Copy-Item "$env:SystemRoot\System32\regsvr32.exe" "$act\regsvr32.exe"
+            Copy-Item "$env:SystemRoot\System32\version.dll" "$act\version.dll"
+            [IO.File]::AppendAllText("$act\version.dll", "srvci")   # no longer the catalog's file: unsigned
+            $null = Invoke-RestMethod "$base/api/collector/start" -Method Post -Headers $h
+            Start-Sleep -Seconds 8
+            & "$act\WINWORD.EXE" /c "cmd.exe /c exit"
+            & "$act\svchost.exe" /c exit
+            & "$act\regsvr32.exe" /s "$act\version.dll"
+            & powershell.exe -NoProfile -EncodedCommand $enc
+            & cmd.exe /c "echo certutil -urlcache -f http://127.0.0.1/none none > nul"
+            Resolve-DnsName "qxkzvbwrtplmndh.com" -ErrorAction SilentlyContinue | Out-Null
+            # No redirects: 8.8.4.4 sends to dns.google and 1.1.1.1 to one.one.one.one, whose lookups return these very addresses.
+            try { $null = Invoke-WebRequest "https://8.8.4.4/" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 10 } catch { }   # never looked up by name
+            for ($i = 0; $i -lt 7; $i++) {
+              try { $null = Invoke-WebRequest "https://1.1.1.1/" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 5 } catch { }
+              Start-Sleep -Seconds 10
+            }
+            $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
+            Start-Sleep -Seconds 3
+            $loadsPy = Join-Path $env:RUNNER_TEMP "loads.py"
+            Set-Content $loadsPy "import sqlite3,glob,sys`nfor f in glob.glob(sys.argv[1]+'/events-*.db'):`n  c=sqlite3.connect(f)`n  try:`n    print(f, c.execute('select count(*) from image_loads').fetchone()[0])`n    for r in c.execute('select i.text,d.text from image_loads l join strings i on i.id=l.image_id join strings d on d.id=l.dll_id limit 20'): print('  ',r)`n  except Exception as e: print(f,e)"
+            python $loadsPy $db
+
+            $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+            Write-Host "inventory scan: HTTP $($r.StatusCode)"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $sus = Invoke-RestMethod "$base/api/suspects?refresh=true&wait=true&all=true" -Headers $h -TimeoutSec 900
+            Write-Host ("suspects: {0} scored over {1} files in {2:N1} s (service says {3:N1} s); levels: {4}" -f @($sus.suspects).Count, $sus.status.files, $sw.Elapsed.TotalSeconds, $sus.status.seconds, ($sus.counts | ConvertTo-Json -Compress))
+            if ($sus.status.error) { throw "scoring failed: $($sus.status.error)" }
+            foreach ($x in @($sus.suspects) | Where-Object { $_.score -ge 20 }) {
+              Write-Host "  [$($x.level) $($x.score)] $($x.name) | $(($x.hits | ForEach-Object { "$($_.rule)+$($_.weight)" }) -join ' ') | -$(($x.reductions | ForEach-Object { $_.points }) -join '-') | $($x.path)"
+            }
+            function Hits($match) {
+              $x = @($sus.suspects | Where-Object { "$($_.path) $($_.name) $(@($_.persistence | ForEach-Object key) -join ' ')" -like $match })
+              if ($x.Count -lt 1) { throw "no suspect like '$match'" }
+              @($x | ForEach-Object { $_.hits } | ForEach-Object { $_.rule })
+            }
+            $expect = [ordered]@{
+              "*SrvCi M4\svchost.exe*" = @("MASQ_SYSPROC_PATH", "SIG_VENDOR_CLAIM_UNSIGNED", "LOC_PERSIST_USER_WRITABLE", "LOC_SERVICE_USER_WRITABLE", "PATH_UNQUOTED_SERVICE", "SVC_NEW", "PERSIST_HIDDEN_TASK")
+              "*SrvCi M4\scvhost.exe*" = @("MASQ_NAME_LOOKALIKE")
+              "*SrvCi M4\invoice.pdf.exe*" = @("MASQ_DOUBLE_EXT")
+              ("*SrvCi M4\srvci" + [char]0x202E + "*") = @("MASQ_RTLO")
+              "*SrvCi M4\dotnet-bad.exe*" = @("SIG_INVALID")
+              "*SrvCi M4\srvci.sys*" = @("DRV_UNSIGNED")
+              "*SrvCi M4\AnyDesk.exe*" = @("RMM_TOOL")
+              "*green\srvci-green.exe*" = @("PE_ORIGNAME_MISMATCH", "PERSIST_WMI_SUBSCRIPTION")
+              "*SrvCiM4_blob*" = @("PERSIST_REG_SCRIPT_BLOB")
+              "*System32\notepad.exe*" = @("PERSIST_IFEO_DEBUGGER")
+              "*SrvCiGone*" = @("ORPHAN_PERSISTENCE")
+              "*WINWORD.EXE → cmd.exe*" = @("PROC_OFFICE_SPAWN_SHELL")
+              "*srvci-m43\svchost.exe*" = @("MASQ_SYSPROC_PARENT")
+              "*powershell.exe*" = @("CMD_SUSPICIOUS")
+              "*srvci-m43\version.dll*" = @("SIDELOAD_UNSIGNED_SYSDLL")
+              "*\pwsh.exe*" = @("NET_DGA_LIKE", "NET_DIRECT_IP", "NET_BEACON")
+            }
+            if ($exclusion) { $expect["*SrvCiExcluded*"] = @("PERSIST_DEFENDER_EXCLUSION") }
+            $missed = @()
+            foreach ($k in $expect.Keys) { $got = Hits $k; foreach ($rule in $expect[$k]) { if ($got -notcontains $rule) { $missed += "$k -> $rule (got $($got -join ','))" } } }
+            if ($missed.Count -gt 0) { throw "rules not hit:`n$($missed -join "`n")" }
+            $masq = @($sus.suspects | Where-Object { $_.path -like "*SrvCi M4\svchost.exe" })[0]
+            if ($masq.level -ne "high") { throw "the fake svchost should be high: $($masq | ConvertTo-Json -Compress -Depth 5)" }
+            # Acceptance: nothing on the clean runner itself is high.
+            $high = @($sus.suspects | Where-Object { $_.level -eq "high" -and "$($_.path) $($_.name) $(@($_.persistence | ForEach-Object key) -join ' ')" -notmatch "SrvCi|srvci" })
+            if ($high.Count -gt 0) { throw "high on the clean runner: $(($high | ForEach-Object { "$($_.name) $($_.path) $(($_.hits | ForEach-Object rule) -join ',')" }) -join '; ')" }
+            if (($sus.suspects | Where-Object { $_.hits.evidence.value -match "病毒" -or $_.name -match "病毒" }) -or ($sus.rules | Where-Object { "$($_.title)$($_.explain)" -match "病毒" })) { throw "wording" }
+
+            # Whitelist by hash: the fake svchost drops to 0; names are refused.
+            $hash = (Get-FileHash "$m4\svchost.exe" -Algorithm SHA256).Hash
+            $null = Invoke-RestMethod "$base/api/suspects/whitelist" -Method Put -ContentType "application/json" -Headers $h -Body (@{ kind = "sha256"; value = $hash; note = "ci" } | ConvertTo-Json)
+            $bad = Invoke-WebRequest "$base/api/suspects/whitelist" -Method Put -ContentType "application/json" -Headers $h -Body (@{ kind = "name"; value = "svchost.exe" } | ConvertTo-Json) -SkipHttpErrorCheck
+            if ($bad.StatusCode -ne 400) { throw "a name whitelist must be refused, got $($bad.StatusCode)" }
+            $sus = Invoke-RestMethod "$base/api/suspects?refresh=true&wait=true&all=true" -Headers $h -TimeoutSec 900
+            $w = @($sus.suspects | Where-Object { $_.path -like "*SrvCi M4\svchost.exe" })[0]
+            if ($w.whitelisted -ne "sha256" -or $w.score -ne 0) { throw "whitelisted file still scored: $($w | ConvertTo-Json -Compress -Depth 3)" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }

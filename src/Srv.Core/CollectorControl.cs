@@ -20,6 +20,12 @@ public sealed record CollectorStatus(
     /// <summary>Processes in the collector's pid table.</summary>
     public int? ProcessesKnown { get; init; }
 
+    /// <summary>When the collector last compared software and persistence points (state.db).</summary>
+    public DateTime? InventoryUtc { get; init; }
+
+    /// <summary>Items known at that comparison.</summary>
+    public int? InventoryItems { get; init; }
+
     /// <summary>"app" when this program collects, "service" when the Windows service does.</summary>
     public string Mode { get; init; } = "app";
 

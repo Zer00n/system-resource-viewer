@@ -216,8 +216,12 @@ public static class WebServer
             return result.Error is null ? Results.Ok(result) : Results.Json(result, statusCode: StatusCodes.Status409Conflict);
         });
 
-        var inventory = new InventoryScanner(inventoryStore, options.Inventory);
-        MapInventory(api.MapGroup("/inventory"), inventory);
+        // With the service installed only it writes state.db; a running collector rescans every 15 minutes by itself.
+        var inventory = new InventoryScanner(
+            inventoryStore,
+            options.Service?.State().Installed == true ? null : options.Inventory,
+            () => options.Collector?.Status.Running == true);
+        MapInventory(api.MapGroup("/inventory"), inventory, programs);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
         {
             app.Lifetime.ApplicationStarted.Register(() => _ = inventory.RunPeriodicAsync(every, app.Lifetime.ApplicationStopping));
@@ -230,6 +234,7 @@ public static class WebServer
         MapResources(api.MapGroup("/resources"), reports);
         MapHealth(api.MapGroup("/health"), health, settings);
         MapPrograms(api.MapGroup("/programs"), profiler);
+        MapSuspects(api.MapGroup("/suspects"), new SuspectService(inventoryStore, programs, options.Inspector, events: events));
         MapAlerts(api.MapGroup("/alerts"), alerts, programs);
         MapExport(api, exporter);
 
@@ -295,6 +300,82 @@ public static class WebServer
 
     /// <summary>A user's mark from the page.</summary>
     public sealed record MarkBody(string Path, string? Mark, string? Note);
+
+    public sealed record WhitelistBody(string Kind, string Value, string? Note);
+
+    // Suspect scoring (task book §6): rules with evidence, context reductions, levels; whitelist by thumbprint or hash.
+    private static void MapSuspects(RouteGroupBuilder g, SuspectService suspects)
+    {
+        // ?level=hint|suspect|high (the lowest level listed; default hint), ?all=true also lists scores below 20 and whitelisted ones.
+        // The first call starts a run; ?wait=true waits for it.
+        g.MapGet("/", async (HttpRequest r) =>
+        {
+            if (suspects.Last is null || r.Query["refresh"] == "true")
+            {
+                var run = suspects.Refresh();
+                if (r.Query["wait"] == "true")
+                {
+                    try
+                    {
+                        await run.WaitAsync(TimeSpan.FromMinutes(10));
+                    }
+                    catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                    {
+                    }
+                }
+            }
+
+            var all = r.Query["all"] == "true";
+            var min = r.Query["level"].ToString() switch
+            {
+                Srv.Core.Scoring.SuspectLevel.High => Srv.Core.Scoring.SuspectLevel.HighAt,
+                Srv.Core.Scoring.SuspectLevel.Suspect => Srv.Core.Scoring.SuspectLevel.SuspectAt,
+                _ => Srv.Core.Scoring.SuspectLevel.HintAt,
+            };
+            var list = suspects.Last?.Suspects ?? [];
+            var counts = list.GroupBy(s => s.Level).ToDictionary(x => x.Key, x => x.Count());
+            return Results.Ok(new
+            {
+                status = suspects.Status,
+                counts,
+                rules = Srv.Core.Scoring.SuspectRules.All,
+                suspects = list.Where(s => all || s.Score >= min).Take(Int(r, "top", 500, 1, 5000)),
+            });
+        });
+
+        g.MapPost("/refresh", () =>
+        {
+            _ = suspects.Refresh();
+            return Results.Ok(suspects.Status);
+        });
+
+        g.MapGet("/whitelist", () => Results.Ok(suspects.Programs.Whitelist()));
+
+        g.MapPut("/whitelist", (WhitelistBody b) =>
+        {
+            try
+            {
+                var entry = suspects.Programs.AddWhitelist(b.Kind, b.Value, b.Note);
+                _ = suspects.Refresh();
+                return Results.Ok(entry);
+            }
+            catch (ArgumentException e)
+            {
+                return Results.BadRequest(new { error = e.Message });
+            }
+        });
+
+        g.MapDelete("/whitelist", (HttpRequest r) =>
+        {
+            var removed = suspects.Programs.RemoveWhitelist(r.Query["kind"].ToString(), r.Query["value"].ToString());
+            if (removed)
+            {
+                _ = suspects.Refresh();
+            }
+
+            return removed ? Results.Ok(new { removed }) : Results.NotFound(new { error = "白名单里没有这一项" });
+        });
+    }
 
     private static void MapPrograms(RouteGroupBuilder g, ProgramProfiler profiler)
     {
@@ -506,7 +587,7 @@ public static class WebServer
 
     private static readonly SemaphoreSlim SysmonGate = new(1, 1);
 
-    private static void MapInventory(RouteGroupBuilder g, InventoryScanner scanner)
+    private static void MapInventory(RouteGroupBuilder g, InventoryScanner scanner, ProgramStore programs)
     {
         g.MapGet("/", (HttpRequest r) =>
         {
@@ -524,11 +605,74 @@ public static class WebServer
             return Results.Ok(new { status = scanner.Status, kinds = scanner.Store.Kinds(), changes, dated });
         });
 
+        // Persistence points with the resolved target and the on/off state (MCP list_persistence later reads the same).
+        g.MapGet("/persistence", (HttpRequest r) =>
+        {
+            var kind = r.Query["kind"].ToString();
+            var enabledOnly = r.Query["enabledOnly"] == "true";
+            var removed = r.Query["removed"] == "true";
+            var items = scanner.Store.Items(kind.Length == 0 ? null : kind, includeRemoved: removed)
+                .Where(i => kind.Length > 0 || InventoryKind.Persistence.Contains(i.Item.Kind))
+                .Where(i => !enabledOnly || i.Item.Enabled != false)
+                .Select(i => new
+                {
+                    i.Item.Kind, i.Item.Key, i.Item.Name, i.Item.Path, i.Item.Target, i.Item.Enabled, i.Item.Flags, i.Item.Detail, i.Item.Publisher,
+                    i.FirstSeenUtc, i.LastSeenUtc, i.RemovedUtc,
+                })
+                .ToList();
+            return Results.Ok(items);
+        });
+
+        // Installed apps with the install time, its source and how far it can be trusted (task book §5.2).
+        g.MapGet("/apps", (HttpRequest r) => Results.Ok(scanner.Store.Apps(includeRemoved: r.Query["removed"] == "true").Select(a => new
+        {
+            a.Key, a.Name, a.Version, a.Publisher, a.Source, a.InstallLocation,
+            installedUtc = a.Installed?.Utc, installTimeSource = a.Installed?.Source, installTimeConfidence = a.Installed?.Confidence,
+            a.FirstSeenUtc, a.RemovedUtc,
+        })));
+
+        // The program list: installed, persistence targets and run programs (task book §5.1).
+        g.MapGet("/programs", (HttpRequest r) =>
+        {
+            var origin = r.Query["origin"].ToString();
+            var windows = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows";
+            var list = scanner.Store.Catalog(windows, OperatingSystem.IsWindows() ? File.Exists : null)
+                .Where(p => origin.Length == 0 || p.Origin == origin)
+                .ToList();
+            return Results.Ok(list);
+        });
+
+        // Programs grouped into applications with their services and startup items, and orphaned persistence points (§5.6).
+        g.MapGet("/clusters", () =>
+        {
+            var windows = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows";
+            Func<string, bool>? exists = OperatingSystem.IsWindows() ? File.Exists : null;
+            var catalog = scanner.Store.Catalog(windows, exists);
+            var identities = new Dictionary<string, Srv.Core.Apps.FileIdentity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, p) in programs.Get(catalog.Select(p => p.Path)))
+            {
+                identities.TryAdd(path, new Srv.Core.Apps.FileIdentity(p.Company, p.Product, p.Signer));
+            }
+
+            var persistence = scanner.Store.Items().Where(i => InventoryKind.Persistence.Contains(i.Item.Kind)).Select(i => i.Item).ToList();
+            var (apps, orphans) = Srv.Core.Apps.AppClustering.Build(catalog, scanner.Store.Apps(), persistence, identities, windows, exists);
+            return Results.Ok(new
+            {
+                apps = apps.Select(a => new
+                {
+                    a.Id, a.Name, a.Origin, a.Root, a.UserWritable, a.AppKey, a.Publisher, a.Version,
+                    installedUtc = a.Installed?.Utc, installTimeSource = a.Installed?.Source, installTimeConfidence = a.Installed?.Confidence,
+                    a.Programs, a.Persistence, a.Runs, a.LastRunUtc,
+                }),
+                orphans,
+            });
+        });
+
         g.MapPost("/scan", async (CancellationToken ct) =>
         {
             if (!scanner.Status.Available)
             {
-                return Results.Json(new { error = "这个窗口不能检查系统变化。" }, statusCode: StatusCodes.Status409Conflict);
+                return Results.Json(new { error = "这个窗口不能检查系统变化（装了服务时由服务每 15 分钟检查一次）。" }, statusCode: StatusCodes.Status409Conflict);
             }
 
             var result = await scanner.ScanAsync(ct);

@@ -112,6 +112,14 @@ internal sealed class DayFile : IDisposable
         );
         CREATE INDEX IF NOT EXISTS ix_beacons_time ON beacons (hour_ms);
 
+        CREATE TABLE IF NOT EXISTS image_loads (
+            time_ms      INTEGER NOT NULL,
+            process_key  INTEGER,
+            image_id     INTEGER NOT NULL,
+            dll_id       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_image_loads_time ON image_loads (time_ms);
+
         -- A frozen copy of the in-memory ring buffer (2-second frames, every process), taken on request.
         CREATE TABLE IF NOT EXISTS snapshots (
             id        INTEGER PRIMARY KEY,

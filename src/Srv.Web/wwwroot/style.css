@@ -613,3 +613,5 @@ dialog label.check input[type=date] { width: auto; display: inline-block; margin
   main { padding: 12px 16px 8px; gap: 12px; }
   .card { padding: 16px; }
 }
+details.why { margin-top: 4px; padding-top: 4px; }
+details.why p { margin: 4px 0; }

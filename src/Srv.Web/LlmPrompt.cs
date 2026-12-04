@@ -184,6 +184,17 @@ public static partial class LlmPrompt
         InventoryKind.Driver => "驱动",
         InventoryKind.Task => "计划任务",
         InventoryKind.Startup => "启动项",
+        InventoryKind.Winlogon => "登录外壳",
+        InventoryKind.Ifeo => "映像劫持",
+        InventoryKind.DefenderExclusion => "Defender 排除项",
+        InventoryKind.Wmi => "WMI 订阅",
+        InventoryKind.AppxStartup => "应用启动任务",
+        InventoryKind.ShellExtension => "右键菜单扩展",
+        InventoryKind.Com => "COM 组件",
+        InventoryKind.UrlProtocol => "URL 协议",
+        InventoryKind.Firewall => "防火墙规则",
+        InventoryKind.PathDir => "PATH 目录",
+        InventoryKind.SystemHook => "系统挂接点",
         _ => kind,
     };
 
@@ -230,6 +241,12 @@ public static partial class LlmPrompt
                 break;
             case SignatureStatus.Untrusted:
                 notes.Add("签名不受信任");
+                break;
+            case SignatureStatus.Revoked:
+                notes.Add("签名证书已被吊销");
+                break;
+            case SignatureStatus.Expired:
+                notes.Add("签名证书已过期");
                 break;
         }
 

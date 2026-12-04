@@ -36,6 +36,8 @@ internal sealed partial class TargetedWatchers : IDisposable
 
     private readonly List<string> _problems = [];
     private long _seen;
+    private readonly object _emitGate = new();
+    private bool _closed;
 
     /// <summary>Places that could not be watched or read (each reported once); empty when all is well.</summary>
     public IReadOnlyList<string> Problems
@@ -505,10 +507,20 @@ internal sealed partial class TargetedWatchers : IDisposable
         }
     }
 
+    // Callbacks of the registry and file watchers can still run while they are being disposed; once
+    // closed, nothing more reaches the store (which is disposed right after).
     private void Emit(WatchChange change)
     {
-        Interlocked.Increment(ref _seen);
-        _emit(change);
+        lock (_emitGate)
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref _seen);
+            _emit(change);
+        }
     }
 
     public void Dispose()
@@ -523,6 +535,10 @@ internal sealed partial class TargetedWatchers : IDisposable
         }
 
         PollLogs(); // events logged since the last poll
+        lock (_emitGate)
+        {
+            _closed = true;
+        }
 
         foreach (var w in _files)
         {

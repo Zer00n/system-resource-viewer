@@ -10,7 +10,7 @@ namespace Srv.Engine;
 /// low-priority background thread and cached by (path, size, modified time), so a program that
 /// starts a thousand times is read once. Results are handed to <c>found</c> as they are ready.
 /// </summary>
-/// <remarks>Signatures are not checked here yet; the page's existing check stays until the native check (M4).</remarks>
+/// <remarks>Signatures use the native check (<see cref="Authenticode"/>), catalogs included.</remarks>
 internal sealed class FileFacts : IDisposable
 {
     private const long MaxBytes = 512L * 1024 * 1024;
@@ -85,6 +85,7 @@ internal sealed class FileFacts : IDisposable
             }
 
             string? sha = null, original = null;
+            SignatureInfo? sig = null;
             try
             {
                 if (key.Item2 <= MaxBytes)
@@ -94,6 +95,10 @@ internal sealed class FileFacts : IDisposable
                 }
 
                 original = PeReader.TryRead(path)?.Version?.OriginalFilename;
+                if (OperatingSystem.IsWindows())
+                {
+                    sig = Authenticode.Verify(path);
+                }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -101,7 +106,7 @@ internal sealed class FileFacts : IDisposable
                 continue;
             }
 
-            var row = new FileFactRow(DateTime.UtcNow, path, key.Item2, key.Item3, sha, original, null, null);
+            var row = new FileFactRow(DateTime.UtcNow, path, key.Item2, key.Item3, sha, original, sig?.Signer, sig?.Status);
             if (_known.Count > 20_000)
             {
                 _known.Clear();

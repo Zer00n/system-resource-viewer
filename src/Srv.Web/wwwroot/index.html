@@ -236,6 +236,63 @@
         <div id="inv-dated"></div>
       </section>
 
+      <section class="card wide" id="suspects-card">
+        <div class="card-head">
+          <div class="card-title">
+            <h2>可疑项</h2>
+            <p id="suspects-meta" class="sub"></p>
+          </div>
+          <div class="btns">
+            <div class="seg" id="suspects-filter">
+              <button data-filter="high">高危</button>
+              <button data-filter="suspect">疑似及以上</button>
+              <button data-filter="hint" class="on">提示及以上</button>
+              <button data-filter="all">全部</button>
+              <button data-filter="whitelist">白名单</button>
+            </div>
+            <button id="suspects-refresh" class="ghost">重新检查</button>
+          </div>
+        </div>
+        <p class="sub" id="suspects-note">按规则给程序、启动项和进程打分：每条命中的规则加分，可信签名、受保护目录、已安装的应用减分。20 分以上为“提示”，40 分以上为“疑似”，70 分以上为“高危”。分数只说明值得看一眼，不等于确认有害；点开每条原因可以看到依据。破解补丁、注册机、激活工具通常没有签名、冒用厂商名、放在下载目录或加了壳，会同时命中好几条规则，这是它们的做法决定的；这类工具也常被用来夹带其他程序，来路不明的最好别留。</p>
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="suspects-search" type="search" placeholder="按名称、路径、规则或签名者筛选">
+        </div>
+        <div class="table-wrap">
+          <table id="suspects-table">
+            <thead><tr><th>等级</th><th>对象</th><th>为什么被标记</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card wide" id="apps-card">
+        <div class="card-head">
+          <div class="card-title">
+            <h2>程序清单</h2>
+            <p id="apps-meta" class="sub"></p>
+          </div>
+          <div class="seg" id="apps-filter">
+            <button data-filter="all" class="on">全部</button>
+            <button data-filter="installed">安装的</button>
+            <button data-filter="portable">绿色软件</button>
+            <button data-filter="unknown">来路不明</button>
+            <button data-filter="writable">用户可写目录</button>
+            <button data-filter="orphans">孤儿项</button>
+          </div>
+        </div>
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="apps-search" type="search" placeholder="按名称、目录或厂商筛选">
+        </div>
+        <div class="table-wrap">
+          <table id="apps-table">
+            <thead><tr><th>应用</th><th>来源 / 安装时间</th><th>自启动、服务、计划任务</th><th>运行</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card span-6" id="alert-card">
         <div class="card-head">
           <div class="card-title">
@@ -392,6 +449,8 @@
   <script src="service.js"></script>
   <script src="network.js"></script>
   <script src="inventory.js"></script>
+  <script src="apps.js"></script>
+  <script src="suspects.js"></script>
   <script src="sysmon.js"></script>
   <script src="programs.js"></script>
   <script src="resources.js"></script>

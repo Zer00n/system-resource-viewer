@@ -70,6 +70,8 @@ public sealed class EventStore : IAsyncDisposable
 
     public void Add(BeaconRow row) => Enqueue(row);
 
+    public void Add(ImageLoadRow row) => Enqueue(row);
+
     private void Enqueue(object row)
     {
         int count;
@@ -81,7 +83,14 @@ public sealed class EventStore : IAsyncDisposable
 
         if (count % BatchSize == 0)
         {
-            _wake.Release();
+            try
+            {
+                _wake.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A late caller after shutdown: the row stays unwritten, nothing else to do.
+            }
         }
     }
 
@@ -138,7 +147,7 @@ public sealed class EventStore : IAsyncDisposable
 
     private static void Write(DayFile f, SqliteTransaction tx, IEnumerable<object> rows)
     {
-        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null, fact = null, beacon = null;
+        SqliteCommand? proc = null, net = null, dns = null, watch = null, metric = null, fact = null, beacon = null, load = null;
         try
         {
             foreach (var row in rows)
@@ -193,6 +202,10 @@ public sealed class EventStore : IAsyncDisposable
                             """, tx);
                         Run(beacon, DayFile.Ms(b.HourUtc), f.Id(b.Image), f.Id(b.RemoteAddress), b.RemotePort, b.Connections, b.IntervalMeanSeconds, b.IntervalStdDevSeconds);
                         break;
+                    case ImageLoadRow l:
+                        load ??= f.Command("INSERT INTO image_loads (time_ms, process_key, image_id, dll_id) VALUES ($0, $1, $2, $3);", tx);
+                        Run(load, DayFile.Ms(l.TimeUtc), l.ProcessKey, f.Id(l.Image), f.Id(l.Dll));
+                        break;
                 }
             }
         }
@@ -205,6 +218,7 @@ public sealed class EventStore : IAsyncDisposable
             metric?.Dispose();
             fact?.Dispose();
             beacon?.Dispose();
+            load?.Dispose();
         }
     }
 
@@ -236,6 +250,7 @@ public sealed class EventStore : IAsyncDisposable
         MinuteMetricRow m => m.MinuteUtc,
         FileFactRow ff => ff.TimeUtc,
         BeaconRow b => b.HourUtc,
+        ImageLoadRow l => l.TimeUtc,
         _ => throw new ArgumentException("unknown row", nameof(row)),
     }).ToLocalTime());
 

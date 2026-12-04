@@ -15,8 +15,14 @@ public static class SignatureStatus
     /// <summary>Signed, but the file was changed after signing.</summary>
     public const string Invalid = "invalid";
 
-    /// <summary>Signed, but the certificate chain is not trusted (self-signed, revoked, expired root).</summary>
+    /// <summary>Signed, but the certificate chain is not trusted (self-signed, unknown root).</summary>
     public const string Untrusted = "untrusted";
+
+    /// <summary>Signed with a certificate its issuer has revoked.</summary>
+    public const string Revoked = "revoked";
+
+    /// <summary>Signed with a certificate that had expired and no timestamp shows it was valid at signing.</summary>
+    public const string Expired = "expired";
 
     /// <summary>Could not be checked (file gone, access denied).</summary>
     public const string Unknown = "unknown";
@@ -29,6 +35,21 @@ public static class ProgramMark
     public const string Suspicious = "suspicious";
 }
 
+/// <summary>Details of a signature and the file's identity (task book §6.2).</summary>
+/// <param name="Thumbprint">SHA-1 thumbprint of the signing certificate; the whitelist keys on it.</param>
+/// <param name="SignedUtc">Timestamp of the signature, when it has one.</param>
+/// <param name="CertExpired">The signing certificate's validity period has ended (harmless with a timestamp).</param>
+/// <param name="Catalog">Signed through a Windows catalog rather than inside the file.</param>
+/// <param name="Sha256">SHA-256 of the file, for files up to <c>MaxHashBytes</c>.</param>
+/// <param name="OriginalName">OriginalFilename from the version resource; a rename shows up here.</param>
+public sealed record SignatureDetail(
+    string? Thumbprint,
+    DateTime? SignedUtc,
+    bool? CertExpired,
+    bool Catalog,
+    string? Sha256,
+    string? OriginalName);
+
 /// <summary>What the program file says about itself.</summary>
 public sealed record ProgramFacts(
     string Path,
@@ -37,7 +58,8 @@ public sealed record ProgramFacts(
     string? Company,
     string? Product,
     string? Description,
-    string? Version);
+    string? Version,
+    SignatureDetail? Detail = null);
 
 /// <summary>A program seen on this PC.</summary>
 /// <param name="Baseline">First seen during the learning period after the profile store was created; not "new".</param>
@@ -57,7 +79,11 @@ public sealed record ProgramProfile(
     string? Version,
     string? Mark,
     string? Note,
-    bool Alerted);
+    bool Alerted,
+    SignatureDetail? Detail = null);
+
+/// <summary>A whitelist entry for suspect scoring: a signing certificate thumbprint or a file SHA-256, never a name.</summary>
+public sealed record WhitelistEntry(string Kind, string Value, string? Note, DateTime AddedUtc);
 
 /// <summary>An alert raised by the rules, whether or not a notification was shown.</summary>
 public sealed record AlertRecord(long Id, DateTime TimeUtc, string Kind, string Key, string Title, string Body, bool Notified);
@@ -107,12 +133,26 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
         );
         CREATE INDEX IF NOT EXISTS ix_alerts_time ON alerts (time_utc);
         CREATE INDEX IF NOT EXISTS ix_alerts_key ON alerts (kind, key);
+        CREATE TABLE IF NOT EXISTS whitelist (
+            kind       TEXT NOT NULL CHECK (kind IN ('thumbprint', 'sha256')),
+            value      TEXT NOT NULL COLLATE NOCASE,
+            note       TEXT,
+            added_utc  TEXT NOT NULL,
+            PRIMARY KEY (kind, value)
+        );
         """;
 
     private const string Columns = """
         path, name, first_seen_utc, last_seen_utc, baseline, inspected_utc, signature, signer, company, product,
-        description, version, mark, note, alerted
+        description, version, mark, note, alerted, thumbprint, signed_utc, cert_expired, catalog, sha256, original_name
         """;
+
+    // Columns added after the first release; ALTERed in when missing.
+    private static readonly (string Name, string Type)[] Added =
+    [
+        ("thumbprint", "TEXT"), ("signed_utc", "TEXT"), ("cert_expired", "INTEGER"), ("catalog", "INTEGER"),
+        ("sha256", "TEXT"), ("original_name", "TEXT"),
+    ];
 
     private readonly object _gate = new();
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
@@ -236,10 +276,15 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
             {
                 Exec(c, tx, """
                     UPDATE programs SET inspected_utc = $t, signature = $s, signer = $sg, company = $co, product = $pr,
-                        description = $d, version = $v
+                        description = $d, version = $v, thumbprint = $th, signed_utc = $su, cert_expired = $ce,
+                        catalog = $ca, sha256 = $h, original_name = $on
                     WHERE path = $p;
                     """, ("$p", f.Path), ("$t", now), ("$s", f.Signature), ("$sg", f.Signer), ("$co", f.Company),
-                    ("$pr", f.Product), ("$d", f.Description), ("$v", f.Version));
+                    ("$pr", f.Product), ("$d", f.Description), ("$v", f.Version), ("$th", f.Detail?.Thumbprint),
+                    ("$su", f.Detail?.SignedUtc is { } su ? Iso(su) : null),
+                    ("$ce", f.Detail?.CertExpired is { } ce ? (ce ? 1 : 0) : null),
+                    ("$ca", f.Detail is null ? null : (f.Detail.Catalog ? 1 : 0)), ("$h", f.Detail?.Sha256),
+                    ("$on", f.Detail?.OriginalName));
             }
 
             tx.Commit();
@@ -449,6 +494,63 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
         }
     }
 
+    public IReadOnlyList<WhitelistEntry> Whitelist()
+    {
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT kind, value, note, added_utc FROM whitelist ORDER BY added_utc;";
+            using var r = cmd.ExecuteReader();
+            var list = new List<WhitelistEntry>();
+            while (r.Read())
+            {
+                list.Add(new WhitelistEntry(r.GetString(0), r.GetString(1), Str(r, 2), Parse(r.GetString(3))));
+            }
+
+            return list;
+        }
+    }
+
+    /// <summary>Adds or updates an entry. <paramref name="kind"/> is "thumbprint" (40 hex) or "sha256" (64 hex).</summary>
+    public WhitelistEntry AddWhitelist(string kind, string value, string? note)
+    {
+        var v = value.Trim().Replace(" ", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+        var length = kind switch { "thumbprint" => 40, "sha256" => 64, _ => throw new ArgumentException("kind must be thumbprint or sha256", nameof(kind)) };
+        if (v.Length != length || !v.All(char.IsAsciiHexDigit))
+        {
+            throw new ArgumentException($"{kind} must be {length} hex digits", nameof(value));
+        }
+
+        var entry = new WhitelistEntry(kind, v, string.IsNullOrWhiteSpace(note) ? null : note.Trim(), _clock());
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT INTO whitelist (kind, value, note, added_utc) VALUES ($k, $v, $n, $t) ON CONFLICT (kind, value) DO UPDATE SET note = excluded.note;";
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$v", v);
+            cmd.Parameters.AddWithValue("$n", (object?)entry.Note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$t", Iso(entry.AddedUtc));
+            cmd.ExecuteNonQuery();
+        }
+
+        return entry;
+    }
+
+    public bool RemoveWhitelist(string kind, string value)
+    {
+        lock (_gate)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "DELETE FROM whitelist WHERE kind = $k AND value = $v;";
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$v", value.Trim());
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
     private static ProgramProfile Read(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
@@ -464,7 +566,16 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
         Str(r, 11),
         Str(r, 12),
         Str(r, 13),
-        r.GetInt64(14) != 0);
+        r.GetInt64(14) != 0,
+        r.IsDBNull(18) && r.IsDBNull(15) && r.IsDBNull(19)
+            ? null
+            : new SignatureDetail(
+                Str(r, 15),
+                Str(r, 16) is { } su ? Parse(su) : null,
+                r.IsDBNull(17) ? null : r.GetInt64(17) != 0,
+                !r.IsDBNull(18) && r.GetInt64(18) != 0,
+                Str(r, 19),
+                Str(r, 20)));
 
     private SqliteConnection Open()
     {
@@ -479,12 +590,34 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
         using var cmd = c.CreateCommand();
         cmd.CommandText = Ddl;
         cmd.ExecuteNonQuery();
+        Migrate(c);
         if (GetMeta(c, "created_utc") is null)
         {
             SetMeta(c, "created_utc", Iso(_clock()));
         }
 
         return c;
+    }
+
+    private static void Migrate(SqliteConnection c)
+    {
+        var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var info = c.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(programs);";
+            using var r = info.ExecuteReader();
+            while (r.Read())
+            {
+                have.Add(r.GetString(1));
+            }
+        }
+
+        foreach (var (name, type) in Added.Where(a => !have.Contains(a.Name)))
+        {
+            using var alter = c.CreateCommand();
+            alter.CommandText = $"ALTER TABLE programs ADD COLUMN {name} {type};";
+            alter.ExecuteNonQuery();
+        }
     }
 
     private static string? GetMeta(SqliteConnection c, string key)

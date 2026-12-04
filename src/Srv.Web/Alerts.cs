@@ -127,7 +127,7 @@ public sealed class AlertMonitor(
 
         var added = inventory.Changes(since, now.AddSeconds(1))
             .Where(c => c.Change == InventoryDiff.Added
-                || (c.Change == InventoryDiff.Changed && c.Item.Kind is InventoryKind.Startup or InventoryKind.Service && c.OldPath != c.Item.Path))
+                || (c.Change == InventoryDiff.Changed && c.Item.Kind is InventoryKind.Startup or InventoryKind.Service or InventoryKind.Winlogon or InventoryKind.Ifeo && c.OldPath != c.Item.Path))
             .ToList();
         if (added.Count == 0)
         {
