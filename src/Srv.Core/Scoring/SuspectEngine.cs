@@ -592,6 +592,8 @@ public static partial class SuspectEngine
                 whitelisted)
             {
                 TimeUtc = TimeUtc,
+                Thumbprint = File?.Thumbprint,
+                Sha256 = File?.Sha256,
             };
         }
     }

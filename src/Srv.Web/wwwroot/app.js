@@ -153,6 +153,8 @@ async function loadSummary(r) {
     if (window.srvInventory) window.srvInventory(r);
     // @ts-ignore set by apps.js
     if (window.srvApps) window.srvApps();
+    // @ts-ignore set by suspects.js
+    if (window.srvSuspects) window.srvSuspects();
     // @ts-ignore set by resources.js
     if (window.srvResources) window.srvResources(r);
     // @ts-ignore set by programs.js

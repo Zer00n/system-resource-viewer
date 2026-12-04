@@ -58,6 +58,12 @@ public sealed record Suspect(
 {
     /// <summary>When the process started, for process subjects.</summary>
     public DateTime? TimeUtc { get; init; }
+
+    /// <summary>Signing certificate thumbprint of the file, for a whitelist entry.</summary>
+    public string? Thumbprint { get; init; }
+
+    /// <summary>SHA-256 of the file, for a whitelist entry.</summary>
+    public string? Sha256 { get; init; }
 }
 
 /// <summary>What is known about one program file. Every value from the file itself is untrusted.</summary>
