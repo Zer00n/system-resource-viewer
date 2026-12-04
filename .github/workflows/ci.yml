@@ -471,6 +471,7 @@ jobs:
             Copy-Item C:\Windows\System32\cmd.exe $green
             New-ItemProperty -Path $run -Name "SrvCiGreen" -Value "`"$green`" /c exit" -PropertyType String -Force | Out-Null
             & $green /c exit
+            New-ItemProperty -Path $run -Name "SrvCiGone" -Value "C:\SrvCiGone\gone.exe /x" -PropertyType String -Force | Out-Null
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
             $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
@@ -522,6 +523,18 @@ jobs:
             if ($g.Count -ne 1 -or $g[0].origin -ne "portable" -or -not ($g[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable program not listed with its startup item: $($g | ConvertTo-Json -Compress -Depth 4)" }
             Write-Host "  green: runs=$($g[0].runs) from $($g[0].runSources -join '/') last=$($g[0].lastRunUtc)"
             if (($programs | Where-Object { $_.path -like "C:\Windows\*" } | Select-Object -First 1).origin -ne "system") { throw "Windows programs must be 'system'" }
+
+            # M3-3: programs grouped into applications with their startup items and services; orphans.
+            $cl = Invoke-RestMethod "$base/api/inventory/clusters" -Headers $h
+            $capps = @($cl.apps | ForEach-Object { $_ })
+            Write-Host "applications: $($capps.Count); $(($capps | Group-Object origin | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '); user-writable: $(@($capps | Where-Object userWritable).Count); orphans: $(@($cl.orphans).Count)"
+            foreach ($o in @($cl.orphans) | Select-Object -First 15) { Write-Host "  orphan $($o.kind) $($o.name): $($o.reason) | $($o.path)" }
+            $ga = @($capps | Where-Object { $_.programs -contains $green })
+            if ($ga.Count -ne 1 -or $ga[0].origin -ne "portable" -or -not $ga[0].userWritable -or -not ($ga[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable app not grouped with its startup item: $($ga | ConvertTo-Json -Compress -Depth 4)" }
+            $sa = @($capps | Where-Object { $_.root -eq "C:\Program Files\Srv Ci" })
+            if ($sa.Count -ne 1 -or $sa[0].userWritable -or -not ($sa[0].persistence | Where-Object key -eq "SrvCiSvc")) { throw "service program not grouped under its folder: $($sa | ConvertTo-Json -Compress -Depth 4)" }
+            if (-not (@($cl.orphans) | Where-Object { $_.key -like "*SrvCiGone" })) { throw "a startup item whose program is gone must be an orphan" }
+            if (-not ($capps | Where-Object { $_.origin -eq "installed" -and $_.persistence.Count -gt 0 })) { Write-Host "::notice::no installed app with a service or startup item on this runner" }
 
             # Removing one is a soft delete: gone from the list, still there with removed=true.
             sc.exe delete SrvCiSvc | Out-Host

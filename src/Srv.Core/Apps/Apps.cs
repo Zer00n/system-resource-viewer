@@ -327,3 +327,174 @@ public static class RunTraces
         return serials.TryGetValue(serial, out var drive) ? drive + path[(close + 1)..] : null;
     }
 }
+
+/// <summary>Version information of a program file, when it has been inspected.</summary>
+public sealed record FileIdentity(string? Company, string? Product, string? Signer);
+
+/// <summary>Programs grouped into one application (task book §5.6).</summary>
+/// <param name="Origin">installed / system / portable / unknown, as for its programs.</param>
+/// <param name="UserWritable">Whether its folder can be changed without administrator rights.</param>
+public sealed record AppCluster(
+    string Id,
+    string Name,
+    string Origin,
+    string? Root,
+    bool UserWritable,
+    string? AppKey,
+    string? Publisher,
+    string? Version,
+    InstallTime? Installed,
+    IReadOnlyList<string> Programs,
+    IReadOnlyList<PersistenceRef> Persistence,
+    int Runs,
+    DateTime? LastRunUtc);
+
+/// <summary>A persistence point that belongs to no application: its program is gone, unknown, or never resolved.</summary>
+/// <param name="Reason">"unresolved" (no file found in the command), "missing" (the file is gone) or "loose" (a temporary or download folder).</param>
+public sealed record OrphanItem(string Kind, string Key, string Name, string? Path, string? Target, bool? Enabled, string Reason);
+
+/// <summary>Groups the program list into applications and finds orphaned persistence points.</summary>
+public static class AppClustering
+{
+    private static readonly string[] Containers =
+    [
+        @"\AppData\Local\Programs\", @"\AppData\Local\Microsoft\", @"\AppData\Local\", @"\AppData\Roaming\Microsoft\", @"\AppData\Roaming\", @"\AppData\LocalLow\",
+        @":\Program Files\", @":\Program Files (x86)\", @":\ProgramData\",
+    ];
+
+    /// <summary>
+    /// The folder an application lives in: the first folder below Program Files, ProgramData or an
+    /// AppData folder (one deeper under AppData\Local\Programs and the Microsoft folders), the first
+    /// folder of a non-system drive, otherwise the program's own folder.
+    /// </summary>
+    public static string Root(string path)
+    {
+        var p = path.Replace('/', '\\');
+        foreach (var c in Containers)
+        {
+            var i = p.IndexOf(c, StringComparison.OrdinalIgnoreCase);
+            if (i >= 0)
+            {
+                var start = i + c.Length;
+                var end = p.IndexOf('\\', start);
+                return end < 0 ? Parent(p) : p[..end];
+            }
+        }
+
+        if (p.Length > 3 && p[1] == ':' && p[2] == '\\' && !p.Contains(@"\Users\", StringComparison.OrdinalIgnoreCase))
+        {
+            var end = p.IndexOf('\\', 3);
+            if (end > 0 && p.IndexOf('\\', end + 1) > 0)
+            {
+                return p[..end];
+            }
+        }
+
+        return Parent(p);
+    }
+
+    /// <summary>Program Files and the Windows folder need administrator rights to change; everything else does not.</summary>
+    public static bool IsUserWritable(string path, string systemRoot = @"C:\Windows")
+    {
+        var p = path.Replace('/', '\\');
+        return !(p.StartsWith(systemRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)
+            || p.Length > 3 && p[1] == ':' && (p[2..].StartsWith(@"\Program Files\", StringComparison.OrdinalIgnoreCase) || p[2..].StartsWith(@"\Program Files (x86)\", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static (IReadOnlyList<AppCluster> Apps, IReadOnlyList<OrphanItem> Orphans) Build(
+        IReadOnlyList<ProgramEntry> programs,
+        IReadOnlyList<AppEntry> apps,
+        IReadOnlyList<InventoryItem> persistence,
+        IReadOnlyDictionary<string, FileIdentity> identities,
+        string systemRoot = @"C:\Windows",
+        Func<string, bool>? fileExists = null)
+    {
+        var installed = apps.Where(a => a.RemovedUtc is null).ToDictionary(a => a.Key, StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<string, List<ProgramEntry>>(StringComparer.OrdinalIgnoreCase);
+        string Id(ProgramEntry p) => p.Origin switch
+        {
+            ProgramOrigin.Installed => "app:" + p.AppKey,
+            ProgramOrigin.System => "system",
+            _ => "dir:" + Root(p.Path),
+        };
+
+        foreach (var p in programs)
+        {
+            var id = Id(p);
+            if (!groups.TryGetValue(id, out var g))
+            {
+                groups[id] = g = [];
+            }
+
+            g.Add(p);
+        }
+
+        // A folder of an installed app's maker and product joins that app (its updater in ProgramData, say).
+        FileIdentity? Identity(IEnumerable<ProgramEntry> ps) => ps.Select(p => identities.GetValueOrDefault(p.Path))
+            .FirstOrDefault(i => i is { Company: { Length: > 0 }, Product: { Length: > 0 } });
+        var byProduct = groups.Where(g => g.Key.StartsWith("app:", StringComparison.Ordinal))
+            .Select(g => (g.Key, Id: Identity(g.Value)))
+            .Where(x => x.Id is not null)
+            .GroupBy(x => (x.Id!.Company!.ToUpperInvariant(), x.Id.Product!.ToUpperInvariant()))
+            .ToDictionary(x => x.Key, x => x.First().Key);
+        foreach (var key in groups.Keys.Where(k => k.StartsWith("dir:", StringComparison.Ordinal)).ToList())
+        {
+            if (Identity(groups[key]) is { } id && byProduct.TryGetValue((id.Company!.ToUpperInvariant(), id.Product!.ToUpperInvariant()), out var app))
+            {
+                groups[app].AddRange(groups[key]);
+                groups.Remove(key);
+            }
+        }
+
+        var clusters = new List<AppCluster>();
+        foreach (var (id, ps) in groups)
+        {
+            var app = id.StartsWith("app:", StringComparison.Ordinal) ? installed.GetValueOrDefault(id[4..]) : null;
+            var ident = Identity(ps) ?? ps.Select(p => identities.GetValueOrDefault(p.Path)).FirstOrDefault(i => i is not null);
+            var root = id == "system" ? systemRoot : app?.InstallLocation?.TrimEnd('\\') ?? (id.StartsWith("dir:", StringComparison.Ordinal) ? id[4..] : Root(ps[0].Path));
+            var origin = app is not null ? ProgramOrigin.Installed
+                : id == "system" ? ProgramOrigin.System
+                : ps.All(p => p.Origin == ProgramOrigin.Unknown) ? ProgramOrigin.Unknown
+                : ProgramOrigin.Portable;
+            var name = app?.Name ?? (id == "system" ? "Windows" : ident?.Product is { Length: > 0 } product ? product : Path.GetFileName(root.TrimEnd('\\')) is { Length: > 0 } f ? f : root);
+            clusters.Add(new AppCluster(
+                id,
+                name,
+                origin,
+                root,
+                id != "system" && ps.Any(p => IsUserWritable(p.Path, systemRoot)),
+                app?.Key,
+                app?.Publisher ?? ident?.Company ?? ident?.Signer,
+                app?.Version,
+                app?.Installed,
+                ps.Select(p => p.Path).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList(),
+                ps.SelectMany(p => p.Persistence).DistinctBy(r => (r.Kind, r.Key)).ToList(),
+                ps.Sum(p => p.Runs),
+                ps.Max(p => p.LastRunUtc)));
+        }
+
+        // Installed apps without any program in the list still show, with nothing attached.
+        foreach (var a in installed.Values.Where(a => !groups.ContainsKey("app:" + a.Key)))
+        {
+            clusters.Add(new AppCluster("app:" + a.Key, a.Name, ProgramOrigin.Installed, a.InstallLocation?.TrimEnd('\\'),
+                a.InstallLocation is { } l && IsUserWritable(l + "\\", systemRoot), a.Key, a.Publisher, a.Version, a.Installed, [], [], 0, null));
+        }
+
+        var orphans = new List<OrphanItem>();
+        foreach (var i in persistence)
+        {
+            var reason = i.Target is not { Length: > 3 } t || t[1] != ':' ? "unresolved"
+                : fileExists?.Invoke(t) == false ? "missing"
+                : ProgramCatalog.IsLoose(t) ? "loose"
+                : null;
+            if (reason is not null && i.Flags?.Contains("com_handler", StringComparison.Ordinal) != true || reason is "missing")
+            {
+                orphans.Add(new OrphanItem(i.Kind, i.Key, i.Name, i.Path, i.Target, i.Enabled, reason!));
+            }
+        }
+
+        return (clusters.OrderBy(c => c.Origin == ProgramOrigin.System).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList(), orphans);
+    }
+
+    private static string Parent(string p) => p.LastIndexOf('\\') is var i and >= 2 ? p[..i] : p;
+}

@@ -236,6 +236,33 @@
         <div id="inv-dated"></div>
       </section>
 
+      <section class="card wide" id="apps-card">
+        <div class="card-head">
+          <div class="card-title">
+            <h2>程序清单</h2>
+            <p id="apps-meta" class="sub"></p>
+          </div>
+          <div class="seg" id="apps-filter">
+            <button data-filter="all" class="on">全部</button>
+            <button data-filter="installed">安装的</button>
+            <button data-filter="portable">绿色软件</button>
+            <button data-filter="unknown">来路不明</button>
+            <button data-filter="writable">用户可写目录</button>
+            <button data-filter="orphans">孤儿项</button>
+          </div>
+        </div>
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input id="apps-search" type="search" placeholder="按名称、目录或厂商筛选">
+        </div>
+        <div class="table-wrap">
+          <table id="apps-table">
+            <thead><tr><th>应用</th><th>来源 / 安装时间</th><th>自启动、服务、计划任务</th><th>运行</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card span-6" id="alert-card">
         <div class="card-head">
           <div class="card-title">
@@ -392,6 +419,7 @@
   <script src="service.js"></script>
   <script src="network.js"></script>
   <script src="inventory.js"></script>
+  <script src="apps.js"></script>
   <script src="sysmon.js"></script>
   <script src="programs.js"></script>
   <script src="resources.js"></script>

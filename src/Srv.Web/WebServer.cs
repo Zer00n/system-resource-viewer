@@ -221,7 +221,7 @@ public static class WebServer
             inventoryStore,
             options.Service?.State().Installed == true ? null : options.Inventory,
             () => options.Collector?.Status.Running == true);
-        MapInventory(api.MapGroup("/inventory"), inventory);
+        MapInventory(api.MapGroup("/inventory"), inventory, programs);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
         {
             app.Lifetime.ApplicationStarted.Register(() => _ = inventory.RunPeriodicAsync(every, app.Lifetime.ApplicationStopping));
@@ -510,7 +510,7 @@ public static class WebServer
 
     private static readonly SemaphoreSlim SysmonGate = new(1, 1);
 
-    private static void MapInventory(RouteGroupBuilder g, InventoryScanner scanner)
+    private static void MapInventory(RouteGroupBuilder g, InventoryScanner scanner, ProgramStore programs)
     {
         g.MapGet("/", (HttpRequest r) =>
         {
@@ -563,6 +563,32 @@ public static class WebServer
                 .Where(p => origin.Length == 0 || p.Origin == origin)
                 .ToList();
             return Results.Ok(list);
+        });
+
+        // Programs grouped into applications with their services and startup items, and orphaned persistence points (§5.6).
+        g.MapGet("/clusters", () =>
+        {
+            var windows = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows";
+            Func<string, bool>? exists = OperatingSystem.IsWindows() ? File.Exists : null;
+            var catalog = scanner.Store.Catalog(windows, exists);
+            var identities = new Dictionary<string, Srv.Core.Apps.FileIdentity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, p) in programs.Get(catalog.Select(p => p.Path)))
+            {
+                identities.TryAdd(path, new Srv.Core.Apps.FileIdentity(p.Company, p.Product, p.Signer));
+            }
+
+            var persistence = scanner.Store.Items().Where(i => InventoryKind.Persistence.Contains(i.Item.Kind)).Select(i => i.Item).ToList();
+            var (apps, orphans) = Srv.Core.Apps.AppClustering.Build(catalog, scanner.Store.Apps(), persistence, identities, windows, exists);
+            return Results.Ok(new
+            {
+                apps = apps.Select(a => new
+                {
+                    a.Id, a.Name, a.Origin, a.Root, a.UserWritable, a.AppKey, a.Publisher, a.Version,
+                    installedUtc = a.Installed?.Utc, installTimeSource = a.Installed?.Source, installTimeConfidence = a.Installed?.Confidence,
+                    a.Programs, a.Persistence, a.Runs, a.LastRunUtc,
+                }),
+                orphans,
+            });
         });
 
         g.MapPost("/scan", async (CancellationToken ct) =>

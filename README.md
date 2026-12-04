@@ -284,6 +284,8 @@ ORDER BY mb DESC LIMIT 10;
 
 `/api/inventory/apps` 列出已装软件和它的安装时间。安装时间按可信度依次取：本程序开始监视后第一次发现的时间、MsiInstaller 的安装事件、卸载信息注册表键的最后写入时间、安装程序写的 InstallDate、安装目录的创建时间，同时返回取自哪一种（`installTimeSource`）和可信度（high / medium / low）。
 
+网页上的“程序清单”把这些程序归成应用：属于已装软件的归到那个软件；没装过的按所在目录归（Program Files、ProgramData、AppData 下的第一层目录，非系统盘的第一层目录，其余按程序自己的目录）；厂商和产品名跟某个已装软件一致的目录并到那个软件里（比如它放在 ProgramData 里的更新程序）。每个应用列出它的程序、启动它的自启动项、服务和计划任务、运行次数和最近一次运行，并标出目录是否不需要管理员权限就能改（Program Files 和 Windows 目录以外都算）。指向的程序解析不出来、已经不在、或放在临时和下载目录的持久化项列为“孤儿项”，可能是卸载残留，也可能可疑。数据来自 `/api/inventory/clusters`。
+
 ## AI 解读
 
 网页上的“AI 解读”会把所选时段的汇总数据发给你配置的大模型，请它解释硬盘在忙什么、哪些后台活动值得注意、可以怎么调整。任何 OpenAI 兼容的接口都可以（OpenAI、DeepSeek、通义千问，或本机的 Ollama、LM Studio）。
