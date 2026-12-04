@@ -20,8 +20,13 @@
   const el = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
   const facts = el('health-facts');
   const over = el('health-over');
-  const chart = echarts.init(el('health-chart'));
-  window.addEventListener('resize', () => chart.resize());
+  const memChart = echarts.init(el('health-chart'));
+  const namesChart = echarts.init(el('health-names'));
+  window.addEventListener('resize', () => { memChart.resize(); namesChart.resize(); });
+  // @ts-ignore set by ui.js
+  const T = window.srvTheme;
+  /** @type {{points:any[], range:{from:Date, to:Date}}|null} */
+  let last = null;
   const dialog = /** @type {HTMLDialogElement} */ (el('settings'));
   const form = /** @type {HTMLFormElement} */ (el('settings-form'));
   const field = (/** @type {string} */ name) => /** @type {HTMLInputElement} */ (form.elements.namedItem(name));
@@ -36,7 +41,6 @@
     while (Math.abs(n) >= 1024 && i < UNITS.length - 1) { n /= 1024; i++; }
     return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + UNITS[i];
   }
-  const css = (/** @type {string} */ name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   /** @param {string} iso */
   const time = (iso) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   /** @param {number} s */
@@ -89,26 +93,22 @@
 
   /** Memory and file-name table over the selected range (from resources.js). @param {any[]} points @param {{from:Date, to:Date}} range */
   function series(points, range) {
-    const muted = css('--muted');
-    const line = css('--line');
+    last = { points, range };
     const mem = points.filter((p) => p.selfPrivateMax != null).map((p) => [Date.parse(p.startUtc), +(p.selfPrivateMax / 1048576).toFixed(1)]);
     const names = points.filter((p) => p.fileNamesMax != null).map((p) => [Date.parse(p.startUtc), p.fileNamesMax]);
-    chart.setOption({
-      animation: false,
-      grid: { left: 48, right: 56, top: 44, bottom: 22 },
-      legend: { top: 0, left: 'center', textStyle: { color: muted } },
-      tooltip: { trigger: 'axis' },
-      xAxis: { type: 'time', min: range.from.getTime(), max: range.to.getTime(), axisLabel: { color: muted, hideOverlap: true }, axisLine: { lineStyle: { color: line } } },
-      yAxis: [
-        { type: 'value', name: 'MB', nameTextStyle: { color: muted }, axisLabel: { color: muted }, splitLine: { lineStyle: { color: line } } },
-        { type: 'value', name: '条', nameTextStyle: { color: muted }, axisLabel: { color: muted }, splitLine: { show: false } },
-      ],
-      series: [
-        { name: '本程序内存', type: 'line', data: mem, showSymbol: false, lineStyle: { width: 1.2, color: '#8a63d2' }, itemStyle: { color: '#8a63d2' } },
-        { name: '文件名缓存', type: 'line', yAxisIndex: 1, data: names, showSymbol: false, lineStyle: { width: 1.2, color: '#e07b39' }, itemStyle: { color: '#e07b39' } },
-      ],
-    }, { replaceMerge: ['series'] });
+    // Two small charts instead of one with two y axes.
+    const small = (/** @type {string} */ name, /** @type {any[]} */ data, /** @type {string} */ token, /** @type {(v:number) => string} */ fmt, /** @type {(v:number) => string} */ tip) => ({
+      ...T.base(),
+      grid: { left: 8, right: 8, top: 8, bottom: 4, containLabel: true },
+      tooltip: T.tooltip({ valueFormatter: (/** @type {number} */ v) => (v == null ? '-' : tip(v)) }),
+      xAxis: { ...T.timeAxis(range), axisLabel: { show: false } },
+      yAxis: T.valueAxis({ splitNumber: 3, axisLabel: { color: T.color('--muted'), fontSize: 11, formatter: (/** @type {number} */ v) => fmt(v) } }),
+      series: [T.line(name, data, token, { areaStyle: { color: T.color(token), opacity: 0.12 } })],
+    });
+    memChart.setOption(small('本程序内存', mem, '--c-mem', (v) => `${Math.round(v)}`, (v) => `${v} MB`), { replaceMerge: ['series'] });
+    namesChart.setOption(small('文件名缓存', names, '--c-gpu', (v) => (v >= 10000 ? `${Math.round(v / 1000)}k` : `${v}`), (v) => `${v.toLocaleString()} 条`), { replaceMerge: ['series'] });
   }
+  document.addEventListener('srv:theme', () => { if (last) series(last.points, last.range); });
 
   el('health-clean').addEventListener('click', async (e) => {
     const b = /** @type {HTMLButtonElement} */ (e.currentTarget);

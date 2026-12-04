@@ -20,8 +20,15 @@
   const el = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
   const meta = el('res-meta');
   const body = /** @type {HTMLElement} */ (el('res-table').querySelector('tbody'));
+  // Percentages and MB/s get a chart each (no second y axis); they share the time axis and tooltip.
   const chart = echarts.init(el('res-series'));
-  window.addEventListener('resize', () => chart.resize());
+  const netChart = echarts.init(el('res-net'));
+  echarts.connect([chart, netChart]);
+  window.addEventListener('resize', () => { chart.resize(); netChart.resize(); });
+  // @ts-ignore set by ui.js
+  const T = window.srvTheme;
+  /** @type {ResPoint[]|null} */
+  let lastPoints = null;
   let sort = 'cpu';
   /** @type {{from:Date, to:Date}|null} */
   let range = null;
@@ -38,14 +45,15 @@
     while (Math.abs(n) >= 1024 && i < UNITS.length - 1) { n /= 1024; i++; }
     return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + UNITS[i];
   }
-  const css = (/** @type {string} */ name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   /** @param {number|null|undefined} v @param {number} [d] */
   const pct = (v, d = 1) => (v == null ? '—' : `${v.toFixed(d)}%`);
 
+  /** @param {Date} d */
+  const when = (d) => d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
   /** @param {ResPoint[]} points */
   function drawChart(points) {
-    const muted = css('--muted');
-    const line = css('--line');
+    lastPoints = points;
     /** @type {any[][]} */ const cpu = [];
     /** @type {any[][]} */ const mem = [];
     /** @type {any[][]} */ const gpu = [];
@@ -64,35 +72,30 @@
     }
     const hasGpu = gpu.some((g) => g[1] != null);
     const series = [
-      { name: 'CPU', type: 'line', data: cpu, showSymbol: false, sampling: 'lttb', lineStyle: { width: 1.2, color: '#2e9d5b' }, itemStyle: { color: '#2e9d5b' }, areaStyle: { opacity: 0.15 } },
-      { name: '内存', type: 'line', data: mem, showSymbol: false, sampling: 'lttb', lineStyle: { width: 1.2, color: '#8a63d2' }, itemStyle: { color: '#8a63d2' } },
-      ...(hasGpu ? [{ name: 'GPU', type: 'line', data: gpu, showSymbol: false, sampling: 'lttb', lineStyle: { width: 1.2, color: '#c24a3a' }, itemStyle: { color: '#c24a3a' } }] : []),
-      { name: '网络', type: 'line', yAxisIndex: 1, data: net, showSymbol: false, sampling: 'lttb', lineStyle: { width: 1, color: '#3b82c4', type: 'dashed' }, itemStyle: { color: '#3b82c4' } },
+      T.line('CPU', cpu, '--c-cpu', { areaStyle: { color: T.color('--c-cpu'), opacity: 0.1 } }),
+      T.line('内存', mem, '--c-mem'),
+      ...(hasGpu ? [T.line('GPU', gpu, '--c-gpu')] : []),
     ];
+    const tip = (/** @type {(v:number) => string} */ fmt) => T.tooltip({
+      formatter: (/** @type {any[]} */ items) => when(new Date(items[0].value[0])) + '<br>'
+        + items.map((i) => `${i.marker}${i.seriesName} ${i.value[1] == null ? '-' : fmt(i.value[1])}`).join('<br>'),
+    });
     chart.setOption({
-      animation: false,
-      grid: { left: 44, right: 52, top: 44, bottom: 28 },
-      legend: { top: 0, left: 'center', textStyle: { color: muted } },
-      tooltip: {
-        trigger: 'axis',
-        valueFormatter: (/** @type {number} */ v) => (v == null ? '-' : String(v)),
-        formatter: (/** @type {any[]} */ items) => {
-          const t = new Date(items[0].value[0]).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-          return t + '<br>' + items.map((i) => `${i.marker}${i.seriesName} ${i.value[1] == null ? '-' : i.seriesName === '网络' ? `${i.value[1].toFixed(2)} MB/s` : `${i.value[1].toFixed(1)}%`}`).join('<br>');
-        },
-      },
-      xAxis: {
-        type: 'time',
-        min: range ? range.from.getTime() : undefined,
-        max: range ? range.to.getTime() : undefined,
-        axisLabel: { color: muted, hideOverlap: true },
-        axisLine: { lineStyle: { color: line } },
-      },
-      yAxis: [
-        { type: 'value', name: '%', min: 0, max: 100, nameTextStyle: { color: muted }, axisLabel: { color: muted }, splitLine: { lineStyle: { color: line } } },
-        { type: 'value', name: 'MB/s', nameTextStyle: { color: muted }, axisLabel: { color: muted }, splitLine: { show: false } },
-      ],
+      ...T.base(),
+      grid: { left: 40, right: 12, top: 30, bottom: 6, containLabel: false },
+      legend: T.legend({ data: series.map((x) => x.name) }),
+      tooltip: tip((v) => `${v.toFixed(1)}%`),
+      xAxis: { ...T.timeAxis(range), axisLabel: { show: false } },
+      yAxis: T.valueAxis({ min: 0, max: 100, interval: 25 }),
       series,
+    }, { replaceMerge: ['series'] });
+    netChart.setOption({
+      ...T.base(),
+      grid: { left: 40, right: 12, top: 8, bottom: 22 },
+      tooltip: tip((v) => `${v.toFixed(2)} MB/s`),
+      xAxis: T.timeAxis(range),
+      yAxis: T.valueAxis({ splitNumber: 2 }),
+      series: [T.line('网络', net, '--c-net', { areaStyle: { color: T.color('--c-net'), opacity: 0.12 } })],
     }, { replaceMerge: ['series'] });
   }
 
@@ -118,11 +121,18 @@
   function drawTable() {
     const s = summary;
     if (!s) return;
+    // @ts-ignore set by app.js
+    const kpi = window.srvKpi || (() => {});
     if (!s.recorded) {
       meta.textContent = '这段时间没有 CPU/内存记录：数据是旧版本采集的，或者当时没有在采集。';
       body.innerHTML = '';
+      for (const id of ['kpi-cpu', 'kpi-mem', 'kpi-net']) kpi(id, '—', '没有记录');
       return;
     }
+    const big = (/** @type {string} */ text) => text.replace(/ (\S+)$/, '<small>$1</small>');
+    kpi('kpi-cpu', s.avgCpuPercent == null ? '—' : `${s.avgCpuPercent.toFixed(1)}<small>%</small>`, s.peakCpuPercent == null ? '' : `峰值 ${pct(s.peakCpuPercent)}`);
+    kpi('kpi-mem', big(bytes(s.avgMemoryUsedBytes)), s.memoryTotalBytes ? `共 ${bytes(s.memoryTotalBytes)}，占 ${(100 * s.avgMemoryUsedBytes / s.memoryTotalBytes).toFixed(0)}%` : '');
+    kpi('kpi-net', big(bytes(s.netSentBytes + s.netRecvBytes)), `发送 ${bytes(s.netSentBytes)} · 接收 ${bytes(s.netRecvBytes)}`);
     const gpu = s.avgGpuPercent == null ? '没有读到 GPU 计数器' : `GPU 平均 ${pct(s.avgGpuPercent)}，峰值 ${pct(s.peakGpuPercent)}`;
     meta.textContent = `CPU 平均 ${pct(s.avgCpuPercent)}，峰值 ${pct(s.peakCpuPercent)}；内存平均已用 ${bytes(s.avgMemoryUsedBytes)} / ${bytes(s.memoryTotalBytes)}；${gpu}；网络发送 ${bytes(s.netSentBytes)}，接收 ${bytes(s.netRecvBytes)}。CPU 是占整机的比例，内存是私有工作集（任务管理器“内存”一列）。`;
     body.innerHTML = s.programs.length === 0
@@ -157,6 +167,7 @@
     if (range) load(range);
   }));
   document.addEventListener('srv:programs', drawTable);
+  document.addEventListener('srv:theme', () => { if (lastPoints) drawChart(lastPoints); });
 
   // @ts-ignore read by app.js
   window.srvResources = load;

@@ -154,6 +154,23 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
 
         w.Heading("概览");
         var awayTotal = TimeSpan.FromTicks(m.Away.Sum(a => a.Duration.Ticks));
+        var stats = new List<(string Label, string Value, string? Sub, string Key)>
+        {
+            ("硬盘写入", ByteFormat.Human(s.Disk.WriteBytes), TopName(s.DiskPrograms, p => p.WriteBytes), "--c-write"),
+            ("硬盘读取", ByteFormat.Human(s.Disk.ReadBytes), TopName(s.DiskPrograms, p => p.ReadBytes), "--c-read"),
+        };
+        if (res.Recorded)
+        {
+            stats.Add(("CPU 平均", res.AvgCpuPercent is { } cpu ? string.Create(CultureInfo.InvariantCulture, $"{cpu:0.0} %") : "—",
+                res.PeakCpuPercent is { } peak ? string.Create(CultureInfo.InvariantCulture, $"峰值 {peak:0.#}%") : null, "--c-cpu"));
+            stats.Add(("内存平均", ByteFormat.Human(res.AvgMemoryUsedBytes),
+                res.MemoryTotalBytes > 0 ? string.Create(CultureInfo.InvariantCulture, $"共 {ByteFormat.Human(res.MemoryTotalBytes)}，占 {100.0 * res.AvgMemoryUsedBytes / res.MemoryTotalBytes:0}%") : null, "--c-mem"));
+            stats.Add(("网络收发", ByteFormat.Human(res.NetSentBytes + res.NetRecvBytes),
+                $"发送 {ByteFormat.Human(res.NetSentBytes)} · 接收 {ByteFormat.Human(res.NetRecvBytes)}", "--c-net"));
+        }
+
+        stats.Add(("离开电脑", $"{m.Away.Count} 次", m.Away.Count > 0 ? "共 " + Minutes(awayTotal) : null, "--muted"));
+        w.Stats(stats);
         var overview = new List<string>
         {
             $"硬盘：读 {ByteFormat.Human(s.Disk.ReadBytes)}，写 {ByteFormat.Human(s.Disk.WriteBytes)}；文件读写（含缓存）读 {ByteFormat.Human(s.File.ReadBytes)}，写 {ByteFormat.Human(s.File.WriteBytes)}。",
@@ -200,8 +217,8 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
             w.Chart(
                 m.Series.Select(p => p.StartUtc).ToList(),
                 [
-                    ("写入 MB/s", "#e07b39", m.Series.Select(p => (double?)(p.DiskWriteBytes / Math.Max(1, p.CoveredSeconds) / 1048576)).ToList()),
-                    ("读取 MB/s", "#3b82c4", m.Series.Select(p => (double?)(p.DiskReadBytes / Math.Max(1, p.CoveredSeconds) / 1048576)).ToList()),
+                    ("写入 MB/s", "--c-write", m.Series.Select(p => (double?)(p.DiskWriteBytes / Math.Max(1, p.CoveredSeconds) / 1048576)).ToList()),
+                    ("读取 MB/s", "--c-read", m.Series.Select(p => (double?)(p.DiskReadBytes / Math.Max(1, p.CoveredSeconds) / 1048576)).ToList()),
                 ],
                 m.Away.Select(a => (a.StartUtc, a.EndUtc)).ToList(),
                 c.ToLocal);
@@ -219,9 +236,9 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
                 w.Chart(
                     m.ResourceSeries.Select(p => p.StartUtc).ToList(),
                     [
-                        ("CPU %", "#2e9d5b", m.ResourceSeries.Select(p => p.CpuAvg).ToList()),
-                        ("内存 %", "#8a63d2", m.ResourceSeries.Select(p => (double?)(100.0 * p.MemoryUsedAvg / total)).ToList()),
-                        ("GPU %", "#c24a3a", m.ResourceSeries.Select(p => p.GpuAvg).ToList()),
+                        ("CPU %", "--c-cpu", m.ResourceSeries.Select(p => p.CpuAvg).ToList()),
+                        ("内存 %", "--c-mem", m.ResourceSeries.Select(p => (double?)(100.0 * p.MemoryUsedAvg / total)).ToList()),
+                        ("GPU %", "--c-gpu", m.ResourceSeries.Select(p => p.GpuAvg).ToList()),
                     ],
                     m.Away.Select(a => (a.StartUtc, a.EndUtc)).ToList(),
                     c.ToLocal);
@@ -278,6 +295,12 @@ public sealed class ReportExporter(AwayReportBuilder reports, InventoryStore inv
                 ["时间", "提醒", "内容"],
                 m.Alerts.Select(a => new TableRow([c.Time(a.TimeUtc), a.Title, a.Body.Replace('\n', ' ')], null)).ToList());
         }
+    }
+
+    private static string? TopName(IReadOnlyList<AwayProgram> programs, Func<AwayProgram, long> by)
+    {
+        var top = programs.OrderByDescending(by).FirstOrDefault();
+        return top is not null && by(top) > 0 ? "最多：" + top.ProcessName : null;
     }
 
     private static TableRow Row(Ctx c, string? path, params string[] cells) =>
@@ -376,6 +399,9 @@ internal abstract class DocWriter
 
     public abstract void Bullets(IReadOnlyList<string> items);
 
+    /// <summary>Headline numbers; <c>Key</c> is the CSS color token of the matching chart series.</summary>
+    public abstract void Stats(IReadOnlyList<(string Label, string Value, string? Sub, string Key)> stats);
+
     public abstract void Table(IReadOnlyList<string> headers, IReadOnlyList<TableRow> rows);
 
     public abstract void Collapsed(string summary, IReadOnlyList<string> items);
@@ -383,6 +409,7 @@ internal abstract class DocWriter
     /// <summary>Model output, which is Markdown.</summary>
     public abstract void Markdown(string md);
 
+    /// <summary>A line chart; each series' <c>Color</c> is a CSS color token such as <c>--c-write</c>.</summary>
     public abstract void Chart(IReadOnlyList<DateTime> x, IReadOnlyList<(string Name, string Color, IReadOnlyList<double?> Values)> series,
         IReadOnlyList<(DateTime From, DateTime To)> shaded, Func<DateTime, DateTime> toLocal);
 
@@ -407,6 +434,11 @@ internal sealed class MarkdownWriter : DocWriter
         }
 
         Sb.AppendLine();
+    }
+
+    // The overview bullets that follow carry the same numbers.
+    public override void Stats(IReadOnlyList<(string Label, string Value, string? Sub, string Key)> stats)
+    {
     }
 
     public override void Table(IReadOnlyList<string> headers, IReadOnlyList<TableRow> rows)
@@ -457,18 +489,66 @@ internal sealed class MarkdownWriter : DocWriter
     public override string Finish(string title) => $"# {title}\n\n{Sb}";
 }
 
+/// <summary>
+/// A standalone HTML page in the same flat style as the app: light and dark themes (follows the
+/// system, with a switch in the header), one card per section, inline SVG charts. No external files.
+/// </summary>
 internal sealed class HtmlWriter : DocWriter
 {
+    /// <summary>Columns shown in the monospace path style.</summary>
+    private static readonly HashSet<string> PathColumns = ["路径", "完整路径", "主要目录"];
+
+    private static readonly System.Text.RegularExpressions.Regex NumberUnit = new(@"(\d) (B|KB|MB|GB|TB|%)\b");
+
+    private readonly StringBuilder _meta = new();
+    private bool _inSection;
+
     private static string E(string s) => WebUtility.HtmlEncode(s);
 
-    public override void Heading(string text) => Sb.Append("<h2>").Append(E(text)).AppendLine("</h2>");
+    /// <summary>"1.5 GB" as a big number with a small unit.</summary>
+    private static string Big(string value)
+    {
+        var i = value.LastIndexOf(' ');
+        return i <= 0 ? E(value) : $"{E(value[..i])}<small>{E(value[(i + 1)..])}</small>";
+    }
 
-    public override void Para(string text) => Sb.Append("<p>").Append(E(text)).AppendLine("</p>");
+    public override void Heading(string text)
+    {
+        CloseSection();
+        Sb.Append("<section class=\"card\"><h2>").Append(E(text)).AppendLine("</h2>");
+        _inSection = true;
+    }
+
+    private void CloseSection()
+    {
+        if (_inSection)
+        {
+            Sb.AppendLine("</section>");
+            _inSection = false;
+        }
+    }
+
+    // Text before the first section describes the report: it goes under the title.
+    public override void Para(string text) =>
+        (_inSection ? Sb : _meta).Append(_inSection ? "<p>" : "<p class=\"meta\">").Append(E(text)).AppendLine("</p>");
 
     public override void Note(string text) => Sb.Append("<p class=\"note\">").Append(E(text)).AppendLine("</p>");
 
     public override void Bullets(IReadOnlyList<string> items) =>
         Sb.Append("<ul>").AppendJoin(string.Empty, items.Select(i => "<li>" + E(i) + "</li>")).AppendLine("</ul>");
+
+    public override void Stats(IReadOnlyList<(string Label, string Value, string? Sub, string Key)> stats)
+    {
+        Sb.Append("<div class=\"kpis\">");
+        foreach (var (label, value, sub, key) in stats)
+        {
+            Sb.Append("<div class=\"kpi\"><div class=\"kpi-label\"><i style=\"background:var(").Append(key).Append(")\"></i>").Append(E(label)).Append("</div>")
+                .Append("<div class=\"kpi-value\">").Append(Big(value)).Append("</div>")
+                .Append("<div class=\"kpi-sub\">").Append(E(sub ?? string.Empty)).Append("</div></div>");
+        }
+
+        Sb.AppendLine("</div>");
+    }
 
     public override void Table(IReadOnlyList<string> headers, IReadOnlyList<TableRow> rows)
     {
@@ -478,12 +558,20 @@ internal sealed class HtmlWriter : DocWriter
             return;
         }
 
+        var isPath = headers.Select(h => PathColumns.Contains(h)).ToList();
         Sb.Append("<div class=\"scroll\"><table><thead><tr>").AppendJoin(string.Empty, headers.Select(h => "<th>" + E(h) + "</th>")).Append("</tr></thead><tbody>");
         foreach (var r in rows)
         {
-            Sb.Append(r.Class is null ? "<tr>" : $"<tr class=\"{r.Class}\">")
-                .AppendJoin(string.Empty, r.Cells.Select(c => "<td>" + E(c) + "</td>"))
-                .Append("</tr>");
+            Sb.Append(r.Class is null ? "<tr>" : $"<tr class=\"{r.Class}\">");
+            for (var i = 0; i < r.Cells.Count; i++)
+            {
+                var path = i < isPath.Count && isPath[i];
+                // Keep "4.5 GB" and "12 %" on one line; paths may break anywhere.
+                var text = path ? E(r.Cells[i]) : NumberUnit.Replace(E(r.Cells[i]), "$1&nbsp;$2");
+                Sb.Append(path ? "<td class=\"path\">" : "<td>").Append(text).Append("</td>");
+            }
+
+            Sb.Append("</tr>");
         }
 
         Sb.AppendLine("</tbody></table></div>");
@@ -563,16 +651,28 @@ internal sealed class HtmlWriter : DocWriter
     public override void Chart(IReadOnlyList<DateTime> x, IReadOnlyList<(string Name, string Color, IReadOnlyList<double?> Values)> series,
         IReadOnlyList<(DateTime From, DateTime To)> shaded, Func<DateTime, DateTime> toLocal)
     {
-        const double W = 760, H = 200, L = 46, R = 10, T = 22, B = 24;
+        const double W = 900, H = 240, L = 44, R = 8, T = 18, B = 26;
         var inv = CultureInfo.InvariantCulture;
         var t0 = x[0].Ticks;
         var t1 = Math.Max(t0 + 1, x[^1].Ticks);
         var max = series.SelectMany(s => s.Values).Where(v => v.HasValue).Select(v => v!.Value).DefaultIfEmpty(0).Max();
-        max = max <= 0 ? 1 : max * 1.1;
+        max = NiceMax(max);
         double X(long ticks) => L + (W - L - R) * (ticks - t0) / (double)(t1 - t0);
         double Y(double v) => T + (H - T - B) * (1 - v / max);
+        var baseY = Y(0);
 
-        Sb.Append(inv, $"<svg class=\"chart\" viewBox=\"0 0 {W} {H}\" role=\"img\" xmlns=\"http://www.w3.org/2000/svg\">");
+        // A gap of more than three typical steps means the collector was off: break the line there.
+        var steps = x.Zip(x.Skip(1), (a, b) => b.Ticks - a.Ticks).Where(d => d > 0).OrderBy(d => d).ToList();
+        var gap = steps.Count == 0 ? long.MaxValue : steps[steps.Count / 2] * 3;
+
+        Sb.Append("<figure class=\"chart\"><div class=\"legend\">");
+        foreach (var (name, color, _) in series)
+        {
+            Sb.Append("<span><i style=\"background:var(").Append(color).Append(")\"></i>").Append(E(name)).Append("</span>");
+        }
+
+        Sb.Append("</div>");
+        Sb.Append(inv, $"<svg viewBox=\"0 0 {W} {H}\" role=\"img\" xmlns=\"http://www.w3.org/2000/svg\">");
         foreach (var (from, to) in shaded)
         {
             var a = X(Math.Clamp(from.Ticks, t0, t1));
@@ -580,69 +680,205 @@ internal sealed class HtmlWriter : DocWriter
             if (b > a)
             {
                 Sb.Append(inv, $"<rect x=\"{a:0.#}\" y=\"{T}\" width=\"{b - a:0.#}\" height=\"{H - T - B}\" class=\"away\"/>");
+                if (b - a > 28)
+                {
+                    Sb.Append(inv, $"<text x=\"{(a + b) / 2:0.#}\" y=\"{T - 5}\" text-anchor=\"middle\">离开</text>");
+                }
             }
         }
 
         for (var i = 0; i <= 4; i++)
         {
             var v = max * i / 4;
-            Sb.Append(inv, $"<line x1=\"{L}\" x2=\"{W - R}\" y1=\"{Y(v):0.#}\" y2=\"{Y(v):0.#}\" class=\"grid\"/><text x=\"{L - 4}\" y=\"{Y(v) + 4:0.#}\" text-anchor=\"end\">{v:0.##}</text>");
+            Sb.Append(inv, $"<line x1=\"{L}\" x2=\"{W - R}\" y1=\"{Y(v):0.#}\" y2=\"{Y(v):0.#}\" class=\"{(i == 0 ? "axis" : "grid")}\"/><text x=\"{L - 8}\" y=\"{Y(v) + 4:0.#}\" text-anchor=\"end\">{v:0.##}</text>");
         }
 
+        var multiDay = toLocal(new DateTime(t0, DateTimeKind.Utc)).Date != toLocal(new DateTime(t1, DateTimeKind.Utc)).Date;
         for (var i = 0; i <= 4; i++)
         {
             var ticks = t0 + (t1 - t0) * i / 4;
-            Sb.Append(inv, $"<text x=\"{X(ticks):0.#}\" y=\"{H - 6}\" text-anchor=\"middle\">{toLocal(new DateTime(ticks, DateTimeKind.Utc)):HH:mm}</text>");
+            var anchor = i == 0 ? "start" : i == 4 ? "end" : "middle";
+            var local = toLocal(new DateTime(ticks, DateTimeKind.Utc));
+            Sb.Append(inv, $"<text x=\"{X(ticks):0.#}\" y=\"{H - 6}\" text-anchor=\"{anchor}\">{(multiDay ? local.ToString("M/d HH:mm", inv) : local.ToString("HH:mm", inv))}</text>");
         }
 
-        var lx = L;
-        foreach (var (name, color, values) in series)
+        foreach (var (_, color, values) in series)
         {
-            var pts = new StringBuilder();
+            // Split into runs of consecutive points; each run gets a light area and a line.
+            var runs = new List<List<(double X, double Y)>>();
+            List<(double X, double Y)>? run = null;
+            long prev = 0;
             for (var i = 0; i < x.Count && i < values.Count; i++)
             {
-                if (values[i] is { } v)
+                if (values[i] is not { } v || (run is not null && x[i].Ticks - prev > gap))
                 {
-                    pts.Append(inv, $"{X(x[i].Ticks):0.#},{Y(v):0.#} ");
+                    run = null;
+                }
+
+                if (values[i] is { } value)
+                {
+                    if (run is null)
+                    {
+                        run = [];
+                        runs.Add(run);
+                    }
+
+                    run.Add((X(x[i].Ticks), Y(Math.Min(value, max))));
+                    prev = x[i].Ticks;
                 }
             }
 
-            Sb.Append(inv, $"<polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"1.3\" points=\"{pts}\"/>");
-            Sb.Append(inv, $"<rect x=\"{lx}\" y=\"6\" width=\"10\" height=\"10\" fill=\"{color}\"/><text x=\"{lx + 14}\" y=\"15\">{E(name)}</text>");
-            lx += 24 + name.Length * 9;
+            foreach (var r in runs)
+            {
+                var pts = string.Join(' ', r.Select(p => string.Create(inv, $"{p.X:0.#},{p.Y:0.#}")));
+                // Areas only for one or two series; three filled bands would muddy each other.
+                if (r.Count > 1 && series.Count <= 2)
+                {
+                    Sb.Append(inv, $"<polygon class=\"area\" style=\"fill:var({color})\" points=\"{r[0].X:0.#},{baseY:0.#} {pts} {r[^1].X:0.#},{baseY:0.#}\"/>");
+                }
+
+                Sb.Append(inv, $"<polyline class=\"line\" style=\"stroke:var({color})\" points=\"{pts}\"/>");
+            }
         }
 
-        Sb.AppendLine("</svg>");
+        Sb.AppendLine("</svg></figure>");
     }
 
-    public override string Finish(string title) => $$"""
+    /// <summary>An axis top a little above the peak whose quarter is a round step (1, 2, 2.5 or 5 times a power of ten).</summary>
+    private static double NiceMax(double peak)
+    {
+        if (peak <= 0)
+        {
+            return 1;
+        }
+
+        var target = peak * 1.08 / 4;
+        var p = Math.Pow(10, Math.Floor(Math.Log10(target)));
+        foreach (var m in new[] { 1, 2, 2.5, 5, 10 })
+        {
+            if (m * p >= target)
+            {
+                return 4 * m * p;
+            }
+        }
+
+        return 40 * p;
+    }
+
+    public override string Finish(string title)
+    {
+        CloseSection();
+        return $$"""
         <!doctype html>
         <html lang="zh-CN">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="light dark">
         <title>{{E(title)}}</title>
+        <script>
+        (function () {
+          var p = 'system';
+          try { p = localStorage.getItem('srv-report-theme') || 'system'; } catch (e) {}
+          window.srvApplyTheme = function (pref) {
+            p = pref;
+            try { if (p === 'system') localStorage.removeItem('srv-report-theme'); else localStorage.setItem('srv-report-theme', p); } catch (e) {}
+            var dark = p === 'dark' || (p === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var bs = document.querySelectorAll('.theme button');
+            for (var i = 0; i < bs.length; i++) bs[i].className = bs[i].getAttribute('data-pref') === p ? 'on' : '';
+          };
+          var dark = p === 'dark' || (p !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+          matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { window.srvApplyTheme(p); });
+          document.addEventListener('DOMContentLoaded', function () { window.srvApplyTheme(p); });
+        })();
+        </script>
         <style>
-        :root { --bg:#fff; --text:#1d2330; --muted:#6b7280; --line:#e3e6eb; --away:rgba(120,130,150,.14); --bad:#c24a3a; }
-        @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --text:#e6e8ec; --muted:#9aa3b2; --line:#2c313a; --away:rgba(160,170,190,.12); --bad:#e0705f; } }
-        body { margin:0 auto; max-width:1000px; padding:16px; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif; }
-        h1 { font-size:20px; margin:8px 0; } h2 { font-size:16px; margin:24px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; } h3 { font-size:14px; margin:12px 0 4px; }
+        :root, :root[data-theme="light"] {
+          color-scheme: light;
+          --bg:#f4f5f7; --surface:#fff; --surface-2:#f1f3f5; --surface-3:#e6e9ed; --border:#e3e6ea; --seg-on:#fff;
+          --text:#15181e; --text-2:#3a404b; --muted:#646b78; --faint:#9aa1ad; --accent:#2563eb;
+          --danger:#d1343a; --danger-row:rgba(209,52,58,.05); --away:rgba(100,112,130,.12); --grid:#eceef1; --axis:#cdd2d9;
+          --c-read:#257de0; --c-write:#f47230; --c-cpu:#257de0; --c-mem:#f47230; --c-gpu:#00b894; --c-net:#6a4ce2;
+        }
+        :root[data-theme="dark"] {
+          color-scheme: dark;
+          --bg:#0e1014; --surface:#16191f; --surface-2:#1d2027; --surface-3:#272b33; --border:#252930; --seg-on:#2c313a;
+          --text:#e9ebef; --text-2:#c5cad3; --muted:#8f97a5; --faint:#5f6774; --accent:#4b8bff;
+          --danger:#f2646a; --danger-row:rgba(242,100,106,.07); --away:rgba(150,162,182,.1); --grid:#22262d; --axis:#3a404a;
+          --c-read:#338ced; --c-write:#e76624; --c-cpu:#338ced; --c-mem:#e76624; --c-gpu:#00a888; --c-net:#9887ef;
+        }
+        * { box-sizing:border-box; }
+        body { margin:0; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
+        .wrap { max-width:1080px; margin:0 auto; padding:24px 24px 40px; }
+        header { display:flex; align-items:flex-start; gap:14px; margin-bottom:18px; }
+        .logo { flex:none; display:grid; place-items:center; width:36px; height:36px; border-radius:9px; background:var(--accent); }
+        .logo svg { width:20px; height:20px; fill:none; stroke:#fff; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+        .head { flex:1; min-width:0; }
+        h1 { font-size:20px; font-weight:600; margin:2px 0 4px; line-height:1.35; }
+        .meta { color:var(--muted); font-size:12.5px; margin:0; }
+        .theme { flex:none; display:inline-flex; gap:2px; padding:3px; background:var(--surface-2); border-radius:10px; }
+        .theme button { font:inherit; font-size:12.5px; height:26px; padding:0 10px; border:0; border-radius:7px; background:transparent; color:var(--muted); cursor:pointer; }
+        .theme button:hover { color:var(--text); }
+        .theme button.on { background:var(--seg-on); color:var(--text); box-shadow:inset 0 0 0 1px var(--border); }
+        .card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:18px 20px 20px; margin:0 0 16px; }
+        h2 { font-size:15px; font-weight:600; margin:0 0 12px; }
+        h3 { font-size:14px; font-weight:600; margin:14px 0 4px; }
+        p { margin:6px 0; }
+        ul, ol { margin:6px 0; padding-left:1.4em; }
+        li { margin:2px 0; } li::marker { color:var(--faint); }
         .note { color:var(--muted); font-size:12.5px; }
-        .scroll { overflow-x:auto; }
+        .kpis { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:1px; background:var(--border); border:1px solid var(--border); border-radius:10px; overflow:hidden; margin-bottom:14px; }
+        .kpi { background:var(--surface); padding:12px 14px 13px; min-width:0; }
+        .kpi-label { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; }
+        .kpi-label i, .legend i { display:inline-block; width:8px; height:8px; border-radius:2px; flex:none; }
+        .kpi-value { font-size:20px; font-weight:600; margin-top:4px; white-space:nowrap; }
+        .kpi-value small { font-size:12px; font-weight:500; color:var(--muted); margin-left:3px; }
+        .kpi-sub { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .scroll { overflow-x:auto; border:1px solid var(--border); border-radius:8px; }
         table { width:100%; border-collapse:collapse; font-size:12.5px; }
-        th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-all; }
-        th { color:var(--muted); font-weight:500; white-space:nowrap; }
-        tr.suspicious td { color:var(--bad); font-weight:600; } tr.suspicious td:first-child { border-left:3px solid var(--bad); }
-        details { margin:6px 0; color:var(--muted); font-size:12.5px; }
-        .ai { border-left:3px solid var(--line); padding-left:12px; }
-        code { background:var(--away); padding:0 3px; border-radius:3px; }
-        svg.chart { width:100%; height:auto; font-size:10px; } svg.chart text { fill:var(--muted); } svg.chart .grid { stroke:var(--line); } svg.chart .away { fill:var(--away); }
+        th, td { text-align:left; padding:8px 12px; border-bottom:1px solid var(--border); vertical-align:top; overflow-wrap:break-word; }
+        th { color:var(--muted); font-weight:500; white-space:nowrap; background:var(--surface-2); font-size:12px; }
+        tbody tr:last-child td { border-bottom:0; }
+        td.path { color:var(--muted); font-family:"Cascadia Mono",Consolas,ui-monospace,monospace; font-size:11.5px; word-break:break-all; }
+        tr.suspicious td { background:var(--danger-row); color:var(--danger); font-weight:600; }
+        tr.suspicious td:first-child { box-shadow:inset 3px 0 0 var(--danger); }
+        details { margin:10px 0 0; color:var(--muted); font-size:12.5px; }
+        summary { cursor:pointer; }
+        .ai { background:var(--surface-2); border-radius:8px; padding:4px 16px 12px; line-height:1.75; }
+        code { font-family:"Cascadia Mono",Consolas,ui-monospace,monospace; font-size:12px; background:var(--surface-3); padding:1px 5px; border-radius:4px; }
+        figure.chart { margin:4px 0 14px; }
+        .legend { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px 16px; font-size:12px; color:var(--muted); }
+        .legend span { display:inline-flex; align-items:center; gap:6px; }
+        figure.chart svg { display:block; width:100%; height:auto; font-size:11px; }
+        svg text { fill:var(--muted); }
+        svg .grid { stroke:var(--grid); } svg .axis { stroke:var(--axis); }
+        svg .away { fill:var(--away); }
+        svg .line { fill:none; stroke-width:1.5; stroke-linejoin:round; }
+        svg .area { opacity:.13; }
+        footer { color:var(--faint); font-size:12px; text-align:center; margin-top:8px; }
+        @media (max-width:760px) { .kpis { grid-template-columns:repeat(3, minmax(0, 1fr)); } header { flex-wrap:wrap; } }
+        @media (max-width:480px) { .wrap { padding:16px; } .kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); } .card { padding:16px; } }
+        @media print {
+          :root, :root[data-theme] { color-scheme:light; --bg:#fff; --surface:#fff; --surface-2:#f4f5f7; --surface-3:#e6e9ed; --border:#d9dde3; --text:#000; --text-2:#222; --muted:#555; --grid:#e6e8eb; --axis:#bbb;
+            --c-read:#257de0; --c-write:#f47230; --c-cpu:#257de0; --c-mem:#f47230; --c-gpu:#00b894; --c-net:#6a4ce2; --away:rgba(100,112,130,.12); --danger:#c0262d; --danger-row:rgba(209,52,58,.06); }
+          .theme { display:none; } .wrap { padding:0; max-width:none; } .card { break-inside:avoid; } .scroll { overflow:visible; }
+        }
         </style>
         </head>
         <body>
-        <h1>{{E(title)}}</h1>
+        <div class="wrap">
+        <header>
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+        <div class="head"><h1>{{E(title)}}</h1>{{_meta}}</div>
+        <div class="theme" role="group" aria-label="主题"><button data-pref="system" onclick="srvApplyTheme('system')">跟随系统</button><button data-pref="light" onclick="srvApplyTheme('light')">浅色</button><button data-pref="dark" onclick="srvApplyTheme('dark')">深色</button></div>
+        </header>
         {{Sb}}
+        <footer>由系统资源查看器生成</footer>
+        </div>
         </body>
         </html>
         """;
+    }
 }
