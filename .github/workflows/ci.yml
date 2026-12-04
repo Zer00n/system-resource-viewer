@@ -96,7 +96,7 @@ jobs:
           temp = q("SELECT SUM(write_bytes) FROM directory_io WHERE layer = 'disk' AND directory LIKE '%_temp%'")[0][0] or 0
           print("disk bytes written under _temp:", temp)
           assert temp >= 20 * 1024 * 1024, "pre-opened file writes missing from directory_io"
-          usage = q("SELECT COUNT(*), COUNT(cpu_percent), MAX(memory_total), MAX(self_private_bytes), MAX(file_names) FROM system_usage")[0]
+          usage = q("SELECT COUNT(*), COUNT(cpu_percent), MAX(memory_total_bytes), MAX(self_private_bytes), MAX(file_names) FROM system_usage")[0]
           print("system_usage rows, with cpu, memory total, own bytes, file names:", usage)
           assert usage[1] >= 2 and usage[2] > 0 and usage[3] > 0, "system_usage not filled"
           res = q("SELECT process_name, ROUND(cpu_percent, 2), working_set_bytes, gpu_percent, net_sent_bytes + net_recv_bytes FROM process_resources ORDER BY cpu_percent DESC LIMIT 8")
