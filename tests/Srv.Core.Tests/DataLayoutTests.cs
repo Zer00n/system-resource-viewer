@@ -22,12 +22,15 @@ public sealed class DataLayoutTests : IDisposable
     public void The_list_names_every_file_the_page_writes()
     {
         // Installing the service moves exactly these; a store with a new file must be added here.
-        foreach (var name in new[] { WebServer.TokenFile, AppSettingsStore.FileName, LlmSettingsStore.FileName, InventoryStore.FileName, ProgramStore.FileName })
+        foreach (var name in new[] { WebServer.TokenFile, AppSettingsStore.FileName, LlmSettingsStore.FileName, InventoryStore.OldFileName, ProgramStore.FileName })
         {
             Assert.Contains(name, DataLayout.UserFiles);
         }
 
-        Assert.Contains(InventoryStore.FileName + "-wal", DataLayout.UserFiles);
+        Assert.Contains(InventoryStore.OldFileName + "-wal", DataLayout.UserFiles);
+
+        // state.db is written by whoever collects (the service in service mode) and stays at the top.
+        Assert.DoesNotContain(InventoryStore.FileName, DataLayout.UserFiles);
         Assert.Contains(ProgramStore.FileName + "-shm", DataLayout.UserFiles);
     }
 

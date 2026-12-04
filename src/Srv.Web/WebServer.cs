@@ -216,7 +216,11 @@ public static class WebServer
             return result.Error is null ? Results.Ok(result) : Results.Json(result, statusCode: StatusCodes.Status409Conflict);
         });
 
-        var inventory = new InventoryScanner(inventoryStore, options.Inventory);
+        // With the service installed only it writes state.db; a running collector rescans every 15 minutes by itself.
+        var inventory = new InventoryScanner(
+            inventoryStore,
+            options.Service?.State().Installed == true ? null : options.Inventory,
+            () => options.Collector?.Status.Running == true);
         MapInventory(api.MapGroup("/inventory"), inventory);
         if (options.Inventory is not null && options.InventoryEvery is { } every)
         {
@@ -524,11 +528,29 @@ public static class WebServer
             return Results.Ok(new { status = scanner.Status, kinds = scanner.Store.Kinds(), changes, dated });
         });
 
+        // Persistence points with the resolved target and the on/off state (MCP list_persistence later reads the same).
+        g.MapGet("/persistence", (HttpRequest r) =>
+        {
+            var kind = r.Query["kind"].ToString();
+            var enabledOnly = r.Query["enabledOnly"] == "true";
+            var removed = r.Query["removed"] == "true";
+            var items = scanner.Store.Items(kind.Length == 0 ? null : kind, includeRemoved: removed)
+                .Where(i => kind.Length > 0 || InventoryKind.Persistence.Contains(i.Item.Kind))
+                .Where(i => !enabledOnly || i.Item.Enabled != false)
+                .Select(i => new
+                {
+                    i.Item.Kind, i.Item.Key, i.Item.Name, i.Item.Path, i.Item.Target, i.Item.Enabled, i.Item.Flags, i.Item.Detail, i.Item.Publisher,
+                    i.FirstSeenUtc, i.LastSeenUtc, i.RemovedUtc,
+                })
+                .ToList();
+            return Results.Ok(items);
+        });
+
         g.MapPost("/scan", async (CancellationToken ct) =>
         {
             if (!scanner.Status.Available)
             {
-                return Results.Json(new { error = "这个窗口不能检查系统变化。" }, statusCode: StatusCodes.Status409Conflict);
+                return Results.Json(new { error = "这个窗口不能检查系统变化（装了服务时由服务每 15 分钟检查一次）。" }, statusCode: StatusCodes.Status409Conflict);
             }
 
             var result = await scanner.ScanAsync(ct);

@@ -184,6 +184,9 @@ public static partial class LlmPrompt
         InventoryKind.Driver => "驱动",
         InventoryKind.Task => "计划任务",
         InventoryKind.Startup => "启动项",
+        InventoryKind.Winlogon => "登录外壳",
+        InventoryKind.Ifeo => "映像劫持",
+        InventoryKind.DefenderExclusion => "Defender 排除项",
         _ => kind,
     };
 

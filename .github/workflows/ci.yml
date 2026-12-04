@@ -446,6 +446,25 @@ jobs:
             New-ItemProperty -Path $run -Name "SrvCiStartup" -Value "C:\Windows\System32\notepad.exe" -PropertyType String -Force | Out-Null
             Register-ScheduledTask -TaskName "SrvCiTask" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
               -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(1)) | Out-Null
+            # M3-1 persistence points: a startup item switched off in Task Manager, a service with an unquoted
+            # path and an account, a hidden logon task as SYSTEM, an IFEO debugger and a SilentProcessExit monitor.
+            New-ItemProperty -Path $run -Name "SrvCiOff" -Value "C:\Windows\System32\notepad.exe /off" -PropertyType String -Force | Out-Null
+            $approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+            if (-not (Test-Path $approved)) { New-Item -Path $approved -Force | Out-Null }
+            New-ItemProperty -Path $approved -Name "SrvCiOff" -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null
+            New-Item -ItemType Directory -Path "C:\Program Files\Srv Ci" -Force | Out-Null
+            Copy-Item C:\Windows\System32\cmd.exe "C:\Program Files\Srv Ci\svc.exe"
+            sc.exe create SrvCiSvc binPath= "C:\Program Files\Srv Ci\svc.exe -k ci" start= demand | Out-Host
+            Register-ScheduledTask -TaskName "SrvCiHidden" -Action (New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument "/c exit") `
+              -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings (New-ScheduledTaskSettingsSet -Hidden) `
+              -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest) | Out-Null
+            $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\srvci-fake.exe"
+            New-Item -Path $ifeo -Force | Out-Null
+            New-ItemProperty -Path $ifeo -Name "Debugger" -Value "C:\Windows\System32\notepad.exe" -PropertyType String -Force | Out-Null
+            New-ItemProperty -Path $ifeo -Name "GlobalFlag" -Value 0x200 -PropertyType DWord -Force | Out-Null
+            $spe = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\srvci-fake.exe"
+            New-Item -Path $spe -Force | Out-Null
+            New-ItemProperty -Path $spe -Name "MonitorProcess" -Value "C:\Windows\System32\cmd.exe /c exit" -PropertyType String -Force | Out-Null
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
             $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
@@ -453,9 +472,43 @@ jobs:
             Write-Host "watched: $(($inv.kinds | ForEach-Object { "$($_.kind) $($_.count)" }) -join ', ')"
             foreach ($c in $inv.changes) { Write-Host "  $($c.change) $($c.item.kind): $($c.item.name) | $($c.item.path) | $($c.item.detail)" }
             $seen = @($inv.changes | Where-Object change -eq "added" | ForEach-Object { "$($_.item.kind):$($_.item.key)" })
-            foreach ($want in "service:Sysmon", "driver:SysmonDrv", "startup:HKCU\Run\SrvCiStartup", "task:\SrvCiTask") {
-              if (-not ($seen -contains $want)) { throw "expected '$want' among added items: $($seen -join ', ')" }
+            foreach ($want in "service:Sysmon", "driver:SysmonDrv", "startup:HKU\S-1-5-21-*\Run\SrvCiStartup", "task:\SrvCiTask", "service:SrvCiSvc",
+                "task:\SrvCiHidden", "ifeo:IFEO\srvci-fake.exe\Debugger", "ifeo:SilentProcessExit\srvci-fake.exe") {
+              if (-not ($seen | Where-Object { $_ -like $want })) { throw "expected '$want' among added items: $($seen -join ', ')" }
             }
+
+            $pers = @(Invoke-RestMethod "$base/api/inventory/persistence" -Headers $h | ForEach-Object { $_ })
+            Write-Host "persistence: $($pers.Count) items"
+            foreach ($p in $pers | Where-Object { $_.key -match "SrvCi|srvci" }) {
+              Write-Host "  $($p.kind) $($p.key) | on=$($p.enabled) | target=$($p.target) | flags=$($p.flags) | $($p.detail)"
+            }
+            function One($kind, $like) {
+              $x = @($pers | Where-Object { $_.kind -eq $kind -and $_.key -like $like })
+              if ($x.Count -ne 1) { throw "expected one $kind like '$like', got $($x.Count)" }
+              $x[0]
+            }
+            $off = One "startup" "*\Run\SrvCiOff"
+            if ($off.enabled -ne $false -or $off.detail -notmatch "已禁用") { throw "StartupApproved 03 must read as switched off (T2): $($off | ConvertTo-Json -Compress)" }
+            if ((One "startup" "*\Run\SrvCiStartup").enabled -ne $true) { throw "a startup item without StartupApproved must be on" }
+            $svc = One "service" "SrvCiSvc"
+            if ($svc.target -ne "C:\Program Files\Srv Ci\svc.exe" -or $svc.flags -notmatch "unquoted_path" -or $svc.detail -notmatch "以 SYSTEM 运行") { throw "service target/flags/account wrong: $($svc | ConvertTo-Json -Compress)" }
+            $task = One "task" "\SrvCiHidden"
+            if ($task.flags -notmatch "hidden" -or $task.detail -notmatch "登录时" -or $task.detail -notmatch "SYSTEM 最高权限") { throw "hidden logon task details wrong: $($task | ConvertTo-Json -Compress)" }
+            if ((One "ifeo" "IFEO\srvci-fake.exe\Debugger").target -ne "C:\Windows\System32\notepad.exe") { throw "IFEO debugger target wrong" }
+            if ((One "ifeo" "SilentProcessExit\srvci-fake.exe").enabled -ne $true) { throw "SilentProcessExit with GlobalFlag 0x200 must be on" }
+            if (@(Invoke-RestMethod "$base/api/inventory/persistence?enabledOnly=true" -Headers $h | ForEach-Object { $_ } | Where-Object { $_.key -like "*SrvCiOff" }).Count -ne 0) { throw "enabledOnly must leave out switched-off items" }
+            $com = @($pers | Where-Object { $_.kind -eq "task" -and $_.flags -match "com_handler" })
+            $comDll = @($com | Where-Object { $_.target -match "\.dll$" })
+            Write-Host "COM handler tasks: $($com.Count), with their DLL: $($comDll.Count), e.g. $($comDll[0].key) -> $($comDll[0].target)"
+            if ($com.Count -gt 0 -and $comDll.Count -eq 0) { throw "no COM handler task resolved to its DLL" }
+            if (-not (Test-Path (Join-Path $db "state.db"))) { throw "state.db not written" }
+
+            # Removing one is a soft delete: gone from the list, still there with removed=true.
+            sc.exe delete SrvCiSvc | Out-Host
+            $null = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+            if (@(Invoke-RestMethod "$base/api/inventory/persistence?kind=service" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc").Count -ne 0) { throw "deleted service still listed" }
+            $gone = @(Invoke-RestMethod "$base/api/inventory/persistence?kind=service&removed=true" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc")
+            if ($gone.Count -ne 1 -or -not $gone[0].removedUtc) { throw "deleted service must be kept as removed" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }

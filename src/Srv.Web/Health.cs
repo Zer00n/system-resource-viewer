@@ -250,7 +250,7 @@ public sealed class HealthMonitor(string dataDir, AppSettingsStore settings, ICo
 
                 total += len;
                 var name = f.Name;
-                if (name.StartsWith(InventoryStore.FileName, StringComparison.OrdinalIgnoreCase))
+                if (name.StartsWith(InventoryStore.FileName, StringComparison.OrdinalIgnoreCase) || name.StartsWith(InventoryStore.OldFileName, StringComparison.OrdinalIgnoreCase))
                 {
                     inventory += len;
                 }

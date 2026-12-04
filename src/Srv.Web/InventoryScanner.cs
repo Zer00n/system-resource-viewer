@@ -7,7 +7,11 @@ namespace Srv.Web;
 public sealed record InventoryStatus(bool Available, bool Scanning, DateTime? LastScanUtc, int? LastChanges, string? LastError);
 
 /// <summary>Runs one scan at a time: read the system, compare with the stored state, log the changes.</summary>
-public sealed class InventoryScanner(InventoryStore store, IInventorySource? source)
+/// <param name="collectorScans">
+/// True while a collector (this program's or the service) keeps the state itself: the page then skips its
+/// own periodic scans, and with the service installed it cannot write the state at all.
+/// </param>
+public sealed class InventoryScanner(InventoryStore store, IInventorySource? source, Func<bool>? collectorScans = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _scanning;
@@ -58,14 +62,17 @@ public sealed class InventoryScanner(InventoryStore store, IInventorySource? sou
     /// <summary>Scans now and then every <paramref name="every"/> until cancelled.</summary>
     public async Task RunPeriodicAsync(TimeSpan every, CancellationToken ct)
     {
+        using var timer = new PeriodicTimer(every);
         try
         {
-            await ScanAsync(ct);
-            using var timer = new PeriodicTimer(every);
-            while (await timer.WaitForNextTickAsync(ct))
+            do
             {
-                await ScanAsync(ct);
+                if (collectorScans?.Invoke() != true)
+                {
+                    await ScanAsync(ct);
+                }
             }
+            while (await timer.WaitForNextTickAsync(ct));
         }
         catch (OperationCanceledException)
         {
