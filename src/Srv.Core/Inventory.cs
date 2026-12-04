@@ -27,10 +27,36 @@ public static class InventoryKind
     /// <summary>A path, extension, process or address Microsoft Defender does not scan.</summary>
     public const string DefenderExclusion = "defender_exclusion";
 
-    public static readonly IReadOnlyList<string> All = [Software, Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion];
+    /// <summary>WMI permanent event subscription: a filter bound to a consumer that runs a command or script.</summary>
+    public const string Wmi = "wmi";
+
+    /// <summary>A packaged app's StartupTask (Settings → Apps → Startup).</summary>
+    public const string AppxStartup = "appx_startup";
+
+    /// <summary>Explorer extension (context menu and similar handlers) and the DLL it loads.</summary>
+    public const string ShellExtension = "shell_ext";
+
+    /// <summary>COM server registered for the user, or one whose DLL is in a folder users can change.</summary>
+    public const string Com = "com";
+
+    /// <summary>URL protocol handler (xyz:// links) and the command it runs.</summary>
+    public const string UrlProtocol = "url_protocol";
+
+    /// <summary>Firewall rule for a program.</summary>
+    public const string Firewall = "firewall";
+
+    /// <summary>A folder in the PATH variable (programs there are found by name).</summary>
+    public const string PathDir = "path";
+
+    public static readonly IReadOnlyList<string> All =
+        [Software, Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir];
 
     /// <summary>Kinds that make something run by themselves (everything but installed software).</summary>
-    public static readonly IReadOnlyList<string> Persistence = [Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion];
+    public static readonly IReadOnlyList<string> Persistence =
+        [Service, Driver, Task, Startup, Winlogon, Ifeo, DefenderExclusion, Wmi, AppxStartup, ShellExtension, Com, UrlProtocol, Firewall, PathDir];
+
+    /// <summary>Persistence kinds whose target is not a program file (folders, exclusions, packages).</summary>
+    public static readonly IReadOnlyList<string> WithoutProgram = [DefenderExclusion, AppxStartup, PathDir];
 }
 
 /// <summary>One thing found on the system.</summary>
@@ -295,6 +321,43 @@ public static class InventoryParsing
         };
     }
 
+    /// <summary>
+    /// A firewall rule value ("v2.30|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=C:\x.exe|Name=X|") to its
+    /// fields; keys may repeat (LPort), the first wins.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> FirewallRule(string value)
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in value.Split('|'))
+        {
+            var eq = part.IndexOf('=');
+            if (eq > 0)
+            {
+                d.TryAdd(part[..eq], part[(eq + 1)..]);
+            }
+        }
+
+        return d;
+    }
+
+    /// <summary>A StartupTask "State" value: 2 and 4 (by policy) are on; 0, 1 (by the user) and 3 (by policy) off.</summary>
+    public static (bool Enabled, string Text) AppxStartupState(int? state) => state switch
+    {
+        2 => (true, "已启用"),
+        4 => (true, "已启用（策略）"),
+        1 => (false, "已被用户禁用"),
+        3 => (false, "已被策略禁用"),
+        _ => (false, "未启用"),
+    };
+
+    /// <summary>The folders of a PATH value, in order, without empty or repeated entries.</summary>
+    public static IReadOnlyList<string> PathEntries(string? value) =>
+        (value ?? string.Empty).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Trim('"').TrimEnd('\\'))
+            .Where(p => p.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
     /// <summary>Drops unresolved resource strings such as "$(@%SystemRoot%\system32\x.dll,-600)" and "@x.dll,-1".</summary>
     public static string? Clean(string? s)
     {
@@ -319,7 +382,7 @@ public static class InventoryTargets
     /// <param name="context">Environment of the user the item runs as.</param>
     public static InventoryItem Annotate(InventoryItem item, CommandLines.ResolveContext context)
     {
-        if (item.Kind is InventoryKind.Software or InventoryKind.DefenderExclusion || string.IsNullOrWhiteSpace(item.Path))
+        if (item.Kind == InventoryKind.Software || InventoryKind.WithoutProgram.Contains(item.Kind) || string.IsNullOrWhiteSpace(item.Path))
         {
             return item;
         }

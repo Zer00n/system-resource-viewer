@@ -62,6 +62,13 @@ internal sealed partial class WindowsInventory : IInventorySource
         Add(InventoryKind.Startup, l => Startup(l, users));
         Add(InventoryKind.Winlogon, l => Winlogon(l, users));
         Add(InventoryKind.Ifeo, Ifeo);
+        Add(InventoryKind.Wmi, Wmi);
+        Add(InventoryKind.AppxStartup, l => AppxStartup(l, users));
+        Add(InventoryKind.ShellExtension, l => ShellExtensions(l, users));
+        Add(InventoryKind.Com, l => ComServers(l, users, system.SystemRoot));
+        Add(InventoryKind.UrlProtocol, l => UrlProtocols(l, users));
+        Add(InventoryKind.Firewall, Firewall);
+        Add(InventoryKind.PathDir, l => PathDirs(l, users, system.SystemRoot));
 
         // The real target of every command line, resolved for the user it runs as.
         var annotated = items.Select(i =>
@@ -210,6 +217,13 @@ internal sealed partial class WindowsInventory : IInventorySource
     }
 
     private static void Tasks(List<InventoryItem> list)
+    {
+        var tasks = new List<InventoryItem>();
+        TaskFiles(tasks);
+        list.AddRange(TaskCacheCheck(tasks));
+    }
+
+    private static void TaskFiles(List<InventoryItem> list)
     {
         var root = Path.Combine(Environment.SystemDirectory, "Tasks");
         foreach (var file in Directory.EnumerateFiles(root, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false }))

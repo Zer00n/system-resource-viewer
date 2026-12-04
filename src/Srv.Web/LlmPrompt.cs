@@ -187,6 +187,13 @@ public static partial class LlmPrompt
         InventoryKind.Winlogon => "登录外壳",
         InventoryKind.Ifeo => "映像劫持",
         InventoryKind.DefenderExclusion => "Defender 排除项",
+        InventoryKind.Wmi => "WMI 订阅",
+        InventoryKind.AppxStartup => "应用启动任务",
+        InventoryKind.ShellExtension => "右键菜单扩展",
+        InventoryKind.Com => "COM 组件",
+        InventoryKind.UrlProtocol => "URL 协议",
+        InventoryKind.Firewall => "防火墙规则",
+        InventoryKind.PathDir => "PATH 目录",
         _ => kind,
     };
 

@@ -16,7 +16,7 @@
   const body = /** @type {HTMLElement} */ (el('inv-changes').querySelector('tbody'));
   const dated = el('inv-dated');
   const scan = /** @type {HTMLButtonElement} */ (el('inv-scan'));
-  const KIND = /** @type {Record<string, string>} */ ({ software: '软件', service: '服务', driver: '驱动', task: '计划任务', startup: '启动项', winlogon: '登录外壳', ifeo: '映像劫持', defender_exclusion: 'Defender 排除项' });
+  const KIND = /** @type {Record<string, string>} */ ({ software: '软件', service: '服务', driver: '驱动', task: '计划任务', startup: '启动项', winlogon: '登录外壳', ifeo: '映像劫持', defender_exclusion: 'Defender 排除项', wmi: 'WMI 订阅', appx_startup: '应用启动任务', shell_ext: '右键菜单扩展', com: 'COM 组件', url_protocol: 'URL 协议', firewall: '防火墙规则', path: 'PATH 目录' });
   const CHANGE = { added: '新增', removed: '移除', changed: '变更' };
   /** @type {{from:Date, to:Date}|null} */
   let range = null;

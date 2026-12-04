@@ -161,7 +161,7 @@ public static class ProgramCatalog
             return s;
         }
 
-        foreach (var i in persistence)
+        foreach (var i in persistence.Where(i => !InventoryKind.WithoutProgram.Contains(i.Kind)))
         {
             if (i.Target is { Length: > 3 } t && t[1] == ':')
             {
@@ -481,7 +481,7 @@ public static class AppClustering
         }
 
         var orphans = new List<OrphanItem>();
-        foreach (var i in persistence)
+        foreach (var i in persistence.Where(i => !InventoryKind.WithoutProgram.Contains(i.Kind)))
         {
             var reason = i.Target is not { Length: > 3 } t || t[1] != ':' ? "unresolved"
                 : fileExists?.Invoke(t) == false ? "missing"

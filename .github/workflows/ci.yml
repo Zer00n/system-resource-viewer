@@ -472,6 +472,25 @@ jobs:
             New-ItemProperty -Path $run -Name "SrvCiGreen" -Value "`"$green`" /c exit" -PropertyType String -Force | Out-Null
             & $green /c exit
             New-ItemProperty -Path $run -Name "SrvCiGone" -Value "C:\SrvCiGone\gone.exe /x" -PropertyType String -Force | Out-Null
+            # M3-4 P1 points: WMI subscription, firewall rule, URL protocol, context-menu handler with a per-user COM server, PATH folders.
+            $filter = New-CimInstance -Namespace root/subscription -ClassName __EventFilter -Property @{ Name = "SrvCiFilter"; EventNamespace = "root\cimv2"; QueryLanguage = "WQL"; Query = "SELECT * FROM __InstanceModificationEvent WITHIN 3600 WHERE TargetInstance ISA 'Win32_LocalTime' AND TargetInstance.Hour = 3" }
+            $consumer = New-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer -Property @{ Name = "SrvCiConsumer"; CommandLineTemplate = "`"$green`" /c exit" }
+            New-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding -Property @{ Filter = [ref]$filter; Consumer = [ref]$consumer } | Out-Null
+            New-NetFirewallRule -DisplayName "SrvCiFw" -Program $green -Direction Inbound -Action Allow -Protocol TCP -LocalPort 50999 | Out-Null
+            $proto = "HKCU:\Software\Classes\srvci"
+            New-Item -Path "$proto\shell\open\command" -Force | Out-Null
+            Set-ItemProperty -Path $proto -Name "URL Protocol" -Value ""
+            Set-ItemProperty -Path "$proto\shell\open\command" -Name "(default)" -Value "`"$green`" /c echo %1"
+            $dll = Join-Path (Split-Path $green) "srvci-menu.dll"
+            Copy-Item C:\Windows\System32\shell32.dll $dll
+            $clsid = "{5E1F0C2A-6B7D-4C1E-9A3B-0D2C4E6F8A10}"
+            New-Item -Path "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32" -Force | Out-Null
+            Set-ItemProperty -Path "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32" -Name "(default)" -Value $dll
+            New-Item -Path "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\SrvCiMenu" -Force | Out-Null
+            Set-ItemProperty -Path "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\SrvCiMenu" -Name "(default)" -Value $clsid
+            New-Item -ItemType Directory -Path "C:\SrvCiPath" -Force | Out-Null
+            [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "Machine") + ";C:\SrvCiPath", "Machine")
+            [Environment]::SetEnvironmentVariable("Path", ([Environment]::GetEnvironmentVariable("Path", "User") + ";" + (Split-Path $green)).TrimStart(";"), "User")
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode) $($r.Content)"
             $to = (Get-Date).ToUniversalTime().AddMinutes(1).ToString("o")
@@ -524,6 +543,21 @@ jobs:
             Write-Host "  green: runs=$($g[0].runs) from $($g[0].runSources -join '/') last=$($g[0].lastRunUtc)"
             if (($programs | Where-Object { $_.path -like "C:\Windows\*" } | Select-Object -First 1).origin -ne "system") { throw "Windows programs must be 'system'" }
 
+            # M3-4: the P1 points are read, with targets and flags.
+            Write-Host "P1 kinds: $(($pers | Where-Object { $_.kind -in 'wmi','appx_startup','shell_ext','com','url_protocol','firewall','path' } | Group-Object kind | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')"
+            Write-Host "tasks hidden in the cache: $(@($pers | Where-Object { $_.kind -eq 'task' -and $_.flags -match 'no_sd' }).Count), cache only: $(@($pers | Where-Object { $_.kind -eq 'task' -and $_.flags -match 'no_file' }).Count)"
+            foreach ($want in "wmi:*SrvCiConsumer*", "url_protocol:HKU\S-1-5-21-*\srvci", "shell_ext:HKU\S-1-5-21-*\*\SrvCiMenu", "com:HKU\S-1-5-21-*\CLSID\$clsid", "path:HKLM\PATH\C:\SrvCiPath") {
+              if (-not ($seen | Where-Object { $_ -like $want })) { throw "expected '$want' among added items" }
+            }
+            $wmi = @($pers | Where-Object { $_.kind -eq "wmi" -and $_.key -like "*SrvCiConsumer*" })
+            if ($wmi.Count -ne 1 -or $wmi[0].target -ne $green -or $wmi[0].detail -notmatch "Win32_LocalTime") { throw "WMI subscription wrong: $($wmi | ConvertTo-Json -Compress)" }
+            $fw = @($pers | Where-Object { $_.kind -eq "firewall" -and $_.name -eq "SrvCiFw" })
+            if ($fw.Count -ne 1 -or $fw[0].target -ne $green -or $fw[0].enabled -ne $true -or $fw[0].detail -notmatch "50999") { throw "firewall rule wrong: $($fw | ConvertTo-Json -Compress)" }
+            if ((One "url_protocol" "*\srvci").target -ne $green) { throw "URL protocol target wrong" }
+            if ((One "shell_ext" "*\SrvCiMenu").target -ne $dll) { throw "context menu handler DLL wrong" }
+            if ((One "path" "HKLM\PATH\C:\SrvCiPath").flags -notmatch "user_writable") { throw "a machine PATH folder users can change must be flagged" }
+            if (-not ($pers | Where-Object { $_.kind -eq "path" -and $_.key -like "HKU\*" -and $_.target -eq (Split-Path $green) })) { throw "user PATH folder not listed" }
+
             # M3-3: programs grouped into applications with their startup items and services; orphans.
             $cl = Invoke-RestMethod "$base/api/inventory/clusters" -Headers $h
             $capps = @($cl.apps | ForEach-Object { $_ })
@@ -531,6 +565,9 @@ jobs:
             foreach ($o in @($cl.orphans) | Select-Object -First 15) { Write-Host "  orphan $($o.kind) $($o.name): $($o.reason) | $($o.path)" }
             $ga = @($capps | Where-Object { $_.programs -contains $green })
             if ($ga.Count -ne 1 -or $ga[0].origin -ne "portable" -or -not $ga[0].userWritable -or -not ($ga[0].persistence | Where-Object { $_.key -like "*SrvCiGreen" })) { throw "portable app not grouped with its startup item: $($ga | ConvertTo-Json -Compress -Depth 4)" }
+            $kindsOfGreen = @($ga[0].persistence | ForEach-Object { $_.kind } | Sort-Object -Unique)
+            Write-Host "  green app is started by: $($kindsOfGreen -join ', ')"
+            foreach ($k in "startup", "wmi", "firewall", "url_protocol") { if ($kindsOfGreen -notcontains $k) { throw "green app is missing its $k entry" } }
             $sa = @($capps | Where-Object { $_.root -eq "C:\Program Files\Srv Ci" })
             if ($sa.Count -ne 1 -or $sa[0].userWritable -or -not ($sa[0].persistence | Where-Object key -eq "SrvCiSvc")) { throw "service program not grouped under its folder: $($sa | ConvertTo-Json -Compress -Depth 4)" }
             if (-not (@($cl.orphans) | Where-Object { $_.key -like "*SrvCiGone" })) { throw "a startup item whose program is gone must be an orphan" }

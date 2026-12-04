@@ -269,6 +269,15 @@ ORDER BY mb DESC LIMIT 10;
 | Winlogon | `Shell`、`Userinit`（HKLM 和每个用户），不是 Windows 默认值的标“已改动” |
 | 映像劫持 | `Image File Execution Options` 下的 `Debugger`（64/32 位），以及 `SilentProcessExit` 的 `MonitorProcess` |
 | Defender 排除项 | 路径、扩展名、进程、IP 排除；管理员一般读不到，装了服务后由服务读 |
+| WMI 订阅 | `root\subscription` 里过滤器和消费者的绑定，列出要运行的命令或脚本和触发条件 |
+| 应用启动任务 | 商店应用的 StartupTask（设置 → 应用 → 启动），含开关状态 |
+| 右键菜单扩展 | 文件、文件夹、驱动器的右键菜单处理程序和它加载的 DLL |
+| COM 组件 | 每个用户自己注册的 COM 组件（会盖过系统的同名组件），以及 DLL 放在用户可写目录里的系统 COM 组件 |
+| URL 协议 | 标了 URL Protocol 的类和点链接时运行的命令 |
+| 防火墙规则 | 指定了程序的规则，含允许或阻止、方向、协议和端口 |
+| PATH 目录 | 系统和每个用户 PATH 里的目录；系统 PATH 里不需要管理员权限就能改的目录会标出来 |
+
+计划任务还会和任务缓存（`TaskCache\Tree`）对比：缓存里没有安全描述符的任务在任务计划程序里看不到，标为“被隐藏”；只在缓存里、没有任务文件的也会列出来。
 
 服务和计划任务会写明以哪个账户运行，计划任务还写明触发条件（登录时、开机时、按日程……）和是否隐藏。每一项都把命令行解析成真正运行的文件（`rundll32`、`cmd /c`、PowerShell 等包装会拆开），解析不出来的标“unresolved”，不瞎猜。
 
