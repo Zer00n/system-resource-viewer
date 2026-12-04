@@ -579,6 +579,10 @@ jobs:
             if (@(Invoke-RestMethod "$base/api/inventory/persistence?kind=service" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc").Count -ne 0) { throw "deleted service still listed" }
             $gone = @(Invoke-RestMethod "$base/api/inventory/persistence?kind=service&removed=true" -Headers $h | ForEach-Object { $_ } | Where-Object key -eq "SrvCiSvc")
             if ($gone.Count -ne 1 -or -not $gone[0].removedUtc) { throw "deleted service must be kept as removed" }
+
+            # M3-5: compare with Sysinternals autorunsc (downloaded here, never shipped).
+            ./build/autoruns-compare.ps1 -Base $base -Token $token -ReportOnly
+            if ($LASTEXITCODE -ne 0) { throw "autoruns comparison failed" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
