@@ -55,6 +55,14 @@ internal static class Authenticode
                 return VerifyCatalog(path, file) ?? new SignatureInfo(SignatureStatus.Unsigned, null, null, null, null, false);
             }
 
+            // A file can carry a third-party signature whose root this PC does not trust and still be
+            // listed in a Windows catalog; Windows accepts it through the catalog, and so do we.
+            if (embedded.Info.Status is SignatureStatus.Untrusted or SignatureStatus.Expired
+                && VerifyCatalog(path, file) is { Status: SignatureStatus.Valid } viaCatalog)
+            {
+                return viaCatalog;
+            }
+
             return embedded.Info;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -186,17 +194,6 @@ internal static class Authenticode
         {
             // No cached revocation list: check the rest without it.
             code = Verify(choice, union, WtdRevokeNone, WtdCacheOnlyUrlRetrieval, out details);
-        }
-
-        if (Map(code) == SignatureStatus.Untrusted)
-        {
-            // Usually an intermediate certificate that is not on this PC yet: let Windows fetch it from
-            // the address in the certificate, as it does when it runs the file (revocation still off).
-            var again = Verify(choice, union, WtdRevokeNone, 0, out var more);
-            if (Map(again) != SignatureStatus.Untrusted)
-            {
-                (code, details) = (again, more);
-            }
         }
 
         var status = Map(code);

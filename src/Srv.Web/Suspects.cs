@@ -25,8 +25,12 @@ public sealed class SuspectService(
     Func<string, PeInfo?>? peReader = null,
     string? systemRoot = null,
     Func<string, bool>? fileExists = null,
-    Func<DateTime>? clock = null)
+    Func<DateTime>? clock = null,
+    Srv.Storage.Events.EventReader? events = null)
 {
+    /// <summary>How far back processes, network and DLL loads are looked at.</summary>
+    public static readonly TimeSpan ActivityWindow = TimeSpan.FromDays(3);
+
     private const int Batch = 50;
     private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, FileEvidence Evidence)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -94,8 +98,11 @@ public sealed class SuspectService(
 
         var catalog = inventory.Catalog(_windows, fileExists);
         var profiles = programs.List();
+        var activity = Activity();
         var paths = catalog.Select(p => p.Path)
             .Concat(persistence.Select(p => SuspectEngine.ProgramPath(p.Item)).OfType<string>())
+            .Concat(activity.Loads.SelectMany(l => new[] { l.Image, l.Dll }))
+            .Concat(activity.Beacons.Select(b => b.Image).Concat(activity.Flows.Select(f => f.Image)).Concat(activity.Dns.Select(d => d.Image)).OfType<string>())
             .Concat(profiles.Select(p => p.Path))
             .Where(p => p.Length > 3 && p[1] == ':')
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -127,7 +134,53 @@ public sealed class SuspectService(
             signers,
             SuspectWhitelist.Of(whitelist.Where(w => w.Kind == "thumbprint").Select(w => w.Value), whitelist.Where(w => w.Kind == "sha256").Select(w => w.Value)),
             _clock(),
-            _windows);
+            _windows)
+        {
+            Activity = activity,
+        };
+    }
+
+    private ActivityInput Activity()
+    {
+        if (events is null)
+        {
+            return ActivityInput.Empty;
+        }
+
+        var to = _clock().AddMinutes(1);
+        var from = to - ActivityWindow;
+        var processes = events.ProcessEvents(from, to, 200_000)
+            .Select(p => new ProcessFact(p.TimeUtc, p.Kind, p.ProcessKey, p.ParentKey, p.Image, p.CommandLine))
+            .ToList();
+        var flows = events.NetFlows(from, to, 200_000)
+            .Where(f => f.Outbound)
+            .GroupBy(f => (Image: f.Image ?? string.Empty, f.RemoteAddress, f.RemotePort))
+            .Select(g => new NetFact(g.Key.Image.Length == 0 ? null : g.Key.Image, g.Key.RemoteAddress, g.Key.RemotePort, g.Sum(f => f.Connections)))
+            .ToList();
+        var dns = events.Dns(from, to, 200_000)
+            .GroupBy(d => (d.Image ?? string.Empty, d.Name), StringTupleComparer.Instance)
+            .Select(g => new DnsFact(g.Key.Item1.Length == 0 ? null : g.Key.Item1, g.Key.Item2,
+                g.SelectMany(d => (d.Answers ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries)).Distinct().ToList()))
+            .ToList();
+        var beacons = events.Beacons(from, to, 50_000)
+            .Select(b => new BeaconFact(b.HourUtc, b.Image, b.RemoteAddress, b.RemotePort, b.Connections, b.IntervalMeanSeconds, b.IntervalStdDevSeconds))
+            .ToList();
+        var loads = events.ImageLoads(from, to, 50_000)
+            .DistinctBy(l => (l.Image.ToUpperInvariant(), l.Dll.ToUpperInvariant()))
+            .Select(l => new LoadFact(l.TimeUtc, l.Image, l.Dll))
+            .ToList();
+        return new ActivityInput(processes, flows, dns, beacons, loads);
+    }
+
+    private sealed class StringTupleComparer : IEqualityComparer<(string, string)>
+    {
+        public static readonly StringTupleComparer Instance = new();
+
+        public bool Equals((string, string) x, (string, string) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Item1, y.Item1) && StringComparer.OrdinalIgnoreCase.Equals(x.Item2, y.Item2);
+
+        public int GetHashCode((string, string) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item1), StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item2));
     }
 
     private async Task<Dictionary<string, FileEvidence>> FilesAsync(IReadOnlyList<string> paths, Dictionary<string, ProgramProfile> profiles, CancellationToken ct)

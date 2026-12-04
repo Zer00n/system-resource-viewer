@@ -56,7 +56,8 @@ internal sealed class EtwDiskCollector : IDisposable
     public string? LastRundownError { get; private set; }
 
     /// <param name="rundownInterval">How often to refresh names of already-open files (and rotate the file table).</param>
-    public void Start(bool includeFileIo, TimeSpan rundownInterval)
+    /// <param name="imageLoads">Also watch DLL loads for side-load candidates (<see cref="SideLoad"/>).</param>
+    public void Start(bool includeFileIo, TimeSpan rundownInterval, bool imageLoads = false)
     {
         _session = new TraceEventSession(SessionName) { StopOnDispose = true };
 
@@ -79,6 +80,13 @@ internal sealed class EtwDiskCollector : IDisposable
             keywords |= KernelTraceEventParser.Keywords.NetworkTCPIP;
         }
 
+        if (imageLoads)
+        {
+            // Every DLL load; only the few named like a System32 DLL but loaded from elsewhere are passed on.
+            keywords |= KernelTraceEventParser.Keywords.ImageLoad;
+            _sideLoads = new SideLoadFilter(Environment.GetFolderPath(Environment.SpecialFolder.Windows), volumes: VolumeMap.Read());
+        }
+
         _session.EnableKernelProvider(keywords);
 
         var kernel = _session.Source.Kernel;
@@ -94,6 +102,17 @@ internal sealed class EtwDiskCollector : IDisposable
             ProcessLifecycle?.Invoke(new Srv.Core.Processes.ProcessLifecycle(false, p.TimeStamp.ToUniversalTime(), p.ProcessID, p.ParentID,
                 p.KernelImageFileName, p.ImageFileName, null, p.SessionID, p.ExitStatus));
         };
+        if (_sideLoads is { } filter)
+        {
+            kernel.ImageLoad += e =>
+            {
+                if (e.ProcessID != _selfPid && SideLoad is { } handler && filter.Candidate(e.FileName, _processes.Get(e.ProcessID, null).Path) is { } image)
+                {
+                    handler(e.TimeStamp.ToUniversalTime(), e.ProcessID, image, filter.Dos(e.FileName ?? string.Empty));
+                }
+            };
+        }
+
         kernel.FileIOName += e => _files.SetName(e.FileKey, e.FileName);
         kernel.FileIOFileCreate += e => _files.SetName(e.FileKey, e.FileName);
         kernel.FileIOFileRundown += e => _files.SetName(e.FileKey, e.FileName);
@@ -189,6 +208,14 @@ internal sealed class EtwDiskCollector : IDisposable
 
     private static bool IsLoopback(System.Net.IPAddress? source, System.Net.IPAddress? dest) =>
         (dest is not null && System.Net.IPAddress.IsLoopback(dest)) || (source is not null && System.Net.IPAddress.IsLoopback(source));
+
+    private SideLoadFilter? _sideLoads;
+
+    /// <summary>
+    /// A process loaded a DLL from its own folder that has the name of a System32 DLL: (time, pid,
+    /// process image, DLL path), once per image and DLL. On the ETW thread.
+    /// </summary>
+    public event Action<DateTime, int, string, string>? SideLoad;
 
     /// <summary>Every TCP/UDP send, receive, connect and accept to or from another machine, on the ETW thread.</summary>
     public event Action<Srv.Core.Network.NetEvent>? Network;

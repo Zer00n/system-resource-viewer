@@ -66,6 +66,14 @@ public sealed class EventReader(string dataDir)
             """,
             r => new BeaconRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetDouble(5), r.GetDouble(6)));
 
+    public IReadOnlyList<ImageLoadRow> ImageLoads(DateTime fromUtc, DateTime toUtc, int limit = 10_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT l.time_ms, l.process_key, i.text, d.text
+            FROM image_loads l JOIN strings i ON i.id = l.image_id JOIN strings d ON d.id = l.dll_id
+            WHERE l.time_ms >= $f AND l.time_ms < $t ORDER BY l.time_ms LIMIT $l;
+            """,
+            r => new ImageLoadRow(DayFile.Utc(r.GetInt64(0)), N<long>(r, 1), r.GetString(2), r.GetString(3)));
+
     public IReadOnlyList<SnapshotRow> Snapshots(DateTime fromUtc, DateTime toUtc, int limit = 1_000) =>
         Query(fromUtc, toUtc, limit, """
             SELECT taken_ms, reason, first_ms, last_ms, frames FROM snapshots

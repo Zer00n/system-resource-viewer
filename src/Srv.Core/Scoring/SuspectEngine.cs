@@ -115,6 +115,8 @@ public static partial class SuspectEngine
             PersistenceRules(b, fact, path, input);
         }
 
+        ActivityRules(input, For);
+
         return subjects.Values
             .Where(b => b.Hits.Count > 0)
             .Select(b => b.Build(input))
@@ -298,6 +300,11 @@ public static partial class SuspectEngine
         if (RegistryKinds.Contains(item.Kind) && ScriptBlob(item, flags) is { } blob)
         {
             b.Hit(R.PersistRegScriptBlob, R.Weight(R.PersistRegScriptBlob), new Evidence(at, item.Name), new Evidence("value", blob));
+        }
+
+        if (SuspiciousCommand(item.Path) is { Count: > 0 } found)
+        {
+            b.Hit(R.CmdSuspicious, R.Weight(R.CmdSuspicious), new Evidence(at + ".command", Clip(item.Path!)), new Evidence("matched", string.Join("、", found)));
         }
 
         if (on && input.Orphans.Contains(id))
@@ -512,6 +519,8 @@ public static partial class SuspectEngine
     {
         public FileEvidence? File { get; set; }
 
+        public DateTime? TimeUtc { get; init; }
+
         public List<RuleHit> Hits { get; } = [];
 
         public List<SuspectRef> Refs { get; } = [];
@@ -580,7 +589,10 @@ public static partial class SuspectEngine
                 app,
                 File?.Signer,
                 File?.Signature,
-                whitelisted);
+                whitelisted)
+            {
+                TimeUtc = TimeUtc,
+            };
         }
     }
 }

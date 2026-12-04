@@ -234,7 +234,7 @@ public static class WebServer
         MapResources(api.MapGroup("/resources"), reports);
         MapHealth(api.MapGroup("/health"), health, settings);
         MapPrograms(api.MapGroup("/programs"), profiler);
-        MapSuspects(api.MapGroup("/suspects"), new SuspectService(inventoryStore, programs, options.Inspector));
+        MapSuspects(api.MapGroup("/suspects"), new SuspectService(inventoryStore, programs, options.Inspector, events: events));
         MapAlerts(api.MapGroup("/alerts"), alerts, programs);
         MapExport(api, exporter);
 

@@ -40,6 +40,15 @@ public sealed class ProcessTracker(IReadOnlyDictionary<string, string> volumeDri
         }
     }
 
+    /// <summary>The key of the running process with this PID, or null.</summary>
+    public long? KeyOf(int pid)
+    {
+        lock (_gate)
+        {
+            return _running.TryGetValue(pid, out var run) ? run.Key : null;
+        }
+    }
+
     /// <summary>Turns a start or stop into an event to store; null for a stop of a process whose start is unknown.</summary>
     public TrackedProcessEvent? On(ProcessLifecycle e)
     {

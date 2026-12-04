@@ -38,8 +38,8 @@ public sealed record Reduction(string Reason, int Points, string Text);
 public sealed record SuspectRef(string Kind, string Key, string Name);
 
 /// <summary>A scored file or persistence point.</summary>
-/// <param name="Id">"file:&lt;path&gt;" or "item:&lt;kind&gt;|&lt;key&gt;".</param>
-/// <param name="Subject">"file" or "persistence" (a persistence point with no program file, such as a Defender exclusion).</param>
+/// <param name="Id">"file:&lt;path&gt;", "item:&lt;kind&gt;|&lt;key&gt;" or "proc:&lt;process key&gt;".</param>
+/// <param name="Subject">"file", "persistence" (a persistence point with no program file, such as a Defender exclusion) or "process" (one run of a program).</param>
 /// <param name="Whitelisted">"thumbprint" or "sha256" when the user's whitelist matched; the score is then 0.</param>
 public sealed record Suspect(
     string Id,
@@ -54,7 +54,11 @@ public sealed record Suspect(
     string? App,
     string? Signer,
     string? Signature,
-    string? Whitelisted);
+    string? Whitelisted)
+{
+    /// <summary>When the process started, for process subjects.</summary>
+    public DateTime? TimeUtc { get; init; }
+}
 
 /// <summary>What is known about one program file. Every value from the file itself is untrusted.</summary>
 public sealed record FileEvidence(
@@ -98,4 +102,34 @@ public sealed record ScoringInput(
     IReadOnlyDictionary<string, int> SignerCounts,
     SuspectWhitelist Whitelist,
     DateTime NowUtc,
-    string SystemRoot = @"C:\Windows");
+    string SystemRoot = @"C:\Windows")
+{
+    /// <summary>Recent activity for the process, command-line, network and side-load rules.</summary>
+    public ActivityInput Activity { get; init; } = ActivityInput.Empty;
+}
+
+/// <summary>A process start (or one already running when collection began) from the event store.</summary>
+public sealed record ProcessFact(DateTime TimeUtc, string Kind, long Key, long? ParentKey, string? Image, string? CommandLine);
+
+/// <summary>Outbound traffic of one program to one remote end, summed over the scoring window.</summary>
+public sealed record NetFact(string? Image, string Remote, int Port, int Connections);
+
+/// <summary>A DNS lookup by one program; <paramref name="Answers"/> are the addresses returned.</summary>
+public sealed record DnsFact(string? Image, string Name, IReadOnlyList<string> Answers);
+
+/// <summary>Spacing of one program's connections to one remote end within an hour.</summary>
+public sealed record BeaconFact(DateTime HourUtc, string? Image, string Remote, int Port, int Connections, double MeanSeconds, double StdDevSeconds);
+
+/// <summary>A program that loaded a DLL from its own folder with the name of a System32 DLL (side-load candidate).</summary>
+public sealed record LoadFact(DateTime TimeUtc, string Image, string Dll);
+
+/// <summary>What happened recently: processes, network and DNS, DLL loads (M4-3 rules).</summary>
+public sealed record ActivityInput(
+    IReadOnlyList<ProcessFact> Processes,
+    IReadOnlyList<NetFact> Flows,
+    IReadOnlyList<DnsFact> Dns,
+    IReadOnlyList<BeaconFact> Beacons,
+    IReadOnlyList<LoadFact> Loads)
+{
+    public static readonly ActivityInput Empty = new([], [], [], [], []);
+}

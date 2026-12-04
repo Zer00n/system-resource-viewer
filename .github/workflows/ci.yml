@@ -620,6 +620,7 @@ jobs:
             $m4 = "C:\Users\Public\SrvCi M4"
             New-Item -ItemType Directory -Path $m4 -Force | Out-Null
             function Tampered($from, $to) {
+              # One byte changed in the middle: the hash no longer matches the catalog or the embedded signature.
               $b = [IO.File]::ReadAllBytes($from); $i = [int]($b.Length / 2); $b[$i] = $b[$i] -bxor 0xFF
               [IO.File]::WriteAllBytes($to, $b)
             }
@@ -654,6 +655,29 @@ jobs:
             $exclusion = $false
             try { Add-MpPreference -ExclusionPath "C:\SrvCiExcluded" -ErrorAction Stop; $exclusion = $true } catch { Write-Host "::notice::Defender exclusion not added: $($_.Exception.Message)" }
 
+            # M4-3: activity for the process, command-line, network and side-load rules, seen by the collector.
+            $act = Join-Path $env:RUNNER_TEMP "m43"
+            New-Item -ItemType Directory -Path $act -Force | Out-Null
+            Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\WINWORD.EXE"
+            Copy-Item "$env:SystemRoot\System32\cmd.exe" "$act\svchost.exe"
+            Copy-Item "$env:SystemRoot\System32\regsvr32.exe" "$act\regsvr32.exe"
+            Copy-Item "$env:SystemRoot\System32\version.dll" "$act\version.dll"
+            [IO.File]::AppendAllText("$act\version.dll", "srvci")   # no longer the catalog's file: unsigned
+            $null = Invoke-RestMethod "$base/api/collector/start" -Method Post -Headers $h
+            Start-Sleep -Seconds 8
+            & "$act\WINWORD.EXE" /c "cmd.exe /c exit"
+            & "$act\svchost.exe" /c exit
+            & "$act\regsvr32.exe" /s "$act\version.dll"
+            & powershell.exe -NoProfile -EncodedCommand $enc
+            & cmd.exe /c "echo certutil -urlcache -f http://127.0.0.1/none none > nul"
+            Resolve-DnsName "qxkzvbwrtplmndh.com" -ErrorAction SilentlyContinue | Out-Null
+            for ($i = 0; $i -lt 7; $i++) {
+              try { $null = Invoke-WebRequest "https://1.1.1.1/" -UseBasicParsing -TimeoutSec 5 } catch { }
+              Start-Sleep -Seconds 10
+            }
+            $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
+            Start-Sleep -Seconds 3
+
             $r = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
             Write-Host "inventory scan: HTTP $($r.StatusCode)"
             $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -680,6 +704,11 @@ jobs:
               "*SrvCiM4_blob*" = @("PERSIST_REG_SCRIPT_BLOB")
               "*System32\notepad.exe*" = @("PERSIST_IFEO_DEBUGGER")
               "*SrvCiGone*" = @("ORPHAN_PERSISTENCE")
+              "*WINWORD.EXE → cmd.exe*" = @("PROC_OFFICE_SPAWN_SHELL")
+              "*m43\svchost.exe*" = @("MASQ_SYSPROC_PARENT")
+              "*powershell.exe*" = @("CMD_SUSPICIOUS")
+              "*m43\version.dll*" = @("SIDELOAD_UNSIGNED_SYSDLL")
+              "*\pwsh.exe*" = @("NET_DGA_LIKE", "NET_DIRECT_IP", "NET_BEACON")
             }
             if ($exclusion) { $expect["*SrvCiExcluded*"] = @("PERSIST_DEFENDER_EXCLUSION") }
             $missed = @()

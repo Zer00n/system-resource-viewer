@@ -102,7 +102,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         var net = new NetCounter();
         var io = new IoCounter();
         using var etw = new EtwDiskCollector(aggregator, processes, files, net, io);
-        etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
+        etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes), imageLoads: options.DataDir is not null);
         _etw = etw;
         using var sampler = new WindowsResourceSampler();
         var tracker = new ResourceTracker(Environment.ProcessorCount);
@@ -148,6 +148,16 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
                 var f = t.Kind == "start" ? facts!.Get(t.Image) : null;
                 events.Add(new ProcessEventRow(t.TimeUtc, t.Kind, t.ProcessKey, t.ParentKey, t.ProcessId, t.ParentProcessId, t.Image, t.CommandLine,
                     null, t.SessionId, null, f?.OriginalFileName, f?.Sha256, f?.Signer, f?.SignStatus, "etw", t.ExitCode));
+            };
+        }
+
+        // Side-load candidates (task book §6.3 SIDELOAD_UNSIGNED_SYSDLL); their signatures are checked when scoring.
+        if (events is not null)
+        {
+            etw.SideLoad += (time, pid, image, dll) =>
+            {
+                events.Add(new ImageLoadRow(time, lineage.KeyOf(pid), image, dll));
+                facts!.Get(dll);
             };
         }
 
