@@ -283,6 +283,61 @@ public sealed class EventStore : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Writes a frozen copy of the ring buffer into the file of the day it was taken, in one transaction,
+    /// besides the queue (a snapshot is tens of thousands of rows, written at once on request).
+    /// </summary>
+    public async Task<SnapshotRow> WriteSnapshotAsync(DateTime takenUtc, string? reason, IReadOnlyList<Srv.Core.Metrics.MetricFrame> frames)
+    {
+        await _flushGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var row = new SnapshotRow(takenUtc, reason, frames.Count > 0 ? frames[0].TimeUtc : null, frames.Count > 0 ? frames[^1].TimeUtc : null, frames.Count);
+            var day = DateOnly.FromDateTime(takenUtc.ToLocalTime());
+            var file = Open(day);
+            try
+            {
+                using var tx = file.Begin();
+                using var head = file.Command("INSERT INTO snapshots (taken_ms, reason, first_ms, last_ms, frames) VALUES ($0, $1, $2, $3, $4) RETURNING id;", tx);
+                for (var i = 0; i < 5; i++)
+                {
+                    head.Parameters.Add(new SqliteParameter("$" + i.ToString(CultureInfo.InvariantCulture), DBNull.Value));
+                }
+
+                head.Parameters[0].Value = DayFile.Ms(takenUtc);
+                head.Parameters[1].Value = (object?)reason ?? DBNull.Value;
+                head.Parameters[2].Value = row.FirstUtc is { } f ? DayFile.Ms(f) : DBNull.Value;
+                head.Parameters[3].Value = row.LastUtc is { } l ? DayFile.Ms(l) : DBNull.Value;
+                head.Parameters[4].Value = frames.Count;
+                var id = Convert.ToInt64(head.ExecuteScalar(), CultureInfo.InvariantCulture);
+
+                using var sys = file.Command("INSERT INTO snapshot_system VALUES ($0, $1, $2, $3);", tx);
+                using var proc = file.Command("INSERT INTO snapshot_processes VALUES ($0, $1, $2, $3, $4, $5, $6, $7, $8);", tx);
+                foreach (var frame in frames)
+                {
+                    var ms = DayFile.Ms(frame.TimeUtc);
+                    Run(sys, id, ms, frame.CpuPercent, frame.MemoryUsedBytes);
+                    foreach (var p in frame.Processes)
+                    {
+                        Run(proc, id, ms, p.ProcessId, file.Id(p.Image), (double)p.CpuPercent, p.WorkingSetBytes, p.PrivateBytes, p.ReadBytes, p.WriteBytes);
+                    }
+                }
+
+                tx.Commit();
+                return row;
+            }
+            catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+            {
+                Close(day);
+                throw new IOException($"写入快照失败：{e.Message}", e);
+            }
+        }
+        finally
+        {
+            _flushGate.Release();
+        }
+    }
+
     /// <summary>The days that have a file in <paramref name="dataDir"/>.</summary>
     public static IReadOnlyList<DateOnly> DaysOnDisk(string dataDir) =>
         !Directory.Exists(dataDir) ? []

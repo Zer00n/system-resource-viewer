@@ -116,7 +116,7 @@ srv-collector.exe service uninstall                    # 停止并移除服务�
 
 每次开始采集时，程序还会补录在它之前就已经在运行的进程（路径、命令行、父进程、启动时间）；装了 Sysmon 的话，再从 Sysmon 日志里补上本次会话开始以来、采集开始之前启动过的进程。这样开机后到采集开始之间不是空白。
 
-目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），进程事件用 `/api/events/processes?hours=1&image=cmd.exe`；网络按 5 分钟、每进程每目标聚合，用 `/api/events/network?hours=1&image=chrome.exe`；DNS 查询（来自 DNS-Client ETW，带发起进程）按 1 小时聚合，用 `/api/events/dns?q=example.org`；同一进程连同一目标 3 次以上时记录间隔统计（均值、标准差，用来发现定时外连），用 `/api/events/beacons`，网页上的视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
+目前可以通过 `/api/sessions?hours=72` 查看（返回 JSON），进程事件用 `/api/events/processes?hours=1&image=cmd.exe`；网络按 5 分钟、每进程每目标聚合，用 `/api/events/network?hours=1&image=chrome.exe`；DNS 查询（来自 DNS-Client ETW，带发起进程）按 1 小时聚合，用 `/api/events/dns?q=example.org`；同一进程连同一目标 3 次以上时记录间隔统计（均值、标准差，用来发现定时外连），用 `/api/events/beacons`，采集时内存里保留最近 30 分钟、每 2 秒一帧的全部进程 CPU、内存和磁盘读写（`/api/metrics/recent?minutes=5&top=10`），`POST /api/metrics/freeze` 把整段写进当天的事件文件作为快照（`/api/events/snapshots`、`/api/events/snapshot?taken=`），每分钟按程序汇总的指标用 `/api/events/minutes`，网页上的视图在后续版本加入。用到的事件 ID 和字段见 `docs/verified-sources.md`。
 
 ## 启用 Sysmon
 

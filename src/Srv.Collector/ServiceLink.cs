@@ -155,6 +155,40 @@ internal sealed class ServiceLink(ICollectorControl local, string dataDir) : ICo
         }
     }
 
+    public async Task<IReadOnlyList<Srv.Core.Metrics.MetricFrame>> RecentAsync(int minutes, int top)
+    {
+        if (!ServiceRunning)
+        {
+            return await local.RecentAsync(minutes, top);
+        }
+
+        try
+        {
+            return await CallAsync<List<Srv.Core.Metrics.MetricFrame>>(ServiceMethods.Recent, new RecentRequest(minutes, top)) ?? [];
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or IpcException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<FreezeResult> FreezeAsync(string? reason)
+    {
+        if (!ServiceRunning)
+        {
+            return await local.FreezeAsync(reason);
+        }
+
+        try
+        {
+            return await CallAsync<FreezeResult>(ServiceMethods.Freeze, new FreezeRequest(reason)) ?? new FreezeResult(null, 0, "服务没有回应。");
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or IpcException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return new FreezeResult(null, 0, "连不上服务：" + e.Message);
+        }
+    }
+
     // ---- IServiceControl --------------------------------------------------------------------
 
     public ServiceState State()

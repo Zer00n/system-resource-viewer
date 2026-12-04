@@ -114,10 +114,38 @@ internal sealed class ServiceRunner(string dataDir)
                 }
 
                 return Task.FromResult<object?>(null);
+            case ServiceMethods.Recent:
+            {
+                // Cut so the answer fits one pipe message: at most 15 processes per frame.
+                var r = call.Get<RecentRequest>() ?? new RecentRequest(5, 10);
+                CollectorSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                return Task.FromResult<object?>(session?.Recent(r.Minutes, Math.Min(r.Top, 15)) ?? []);
+            }
+
+            case ServiceMethods.Freeze:
+            {
+                CollectorSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                return session is null
+                    ? Task.FromResult<object?>(new FreezeResult(null, 0, "服务没有在采集。"))
+                    : FreezeAsync(session, call.Get<FreezeRequest>()?.Reason);
+            }
+
             default:
                 throw new IpcException($"unknown method '{call.Method}'");
         }
     }
+
+    private static async Task<object?> FreezeAsync(CollectorSession session, string? reason) => await session.FreezeAsync(reason);
 
     /// <summary>
     /// SYSTEM and administrators: full control. Users signed in at the console or over Remote Desktop

@@ -110,6 +110,36 @@ internal sealed class DayFile : IDisposable
             interval_sd   REAL    NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ix_beacons_time ON beacons (hour_ms);
+
+        -- A frozen copy of the in-memory ring buffer (2-second frames, every process), taken on request.
+        CREATE TABLE IF NOT EXISTS snapshots (
+            id        INTEGER PRIMARY KEY,
+            taken_ms  INTEGER NOT NULL,
+            reason    TEXT,
+            first_ms  INTEGER,
+            last_ms   INTEGER,
+            frames    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_snapshots_time ON snapshots (taken_ms);
+        CREATE TABLE IF NOT EXISTS snapshot_system (
+            snapshot_id INTEGER NOT NULL,
+            time_ms     INTEGER NOT NULL,
+            cpu         REAL,
+            memory_used INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_snapshot_system ON snapshot_system (snapshot_id);
+        CREATE TABLE IF NOT EXISTS snapshot_processes (
+            snapshot_id   INTEGER NOT NULL,
+            time_ms       INTEGER NOT NULL,
+            pid           INTEGER NOT NULL,
+            image_id      INTEGER NOT NULL,
+            cpu           REAL    NOT NULL,
+            working_set   INTEGER NOT NULL,
+            private_bytes INTEGER NOT NULL,
+            read_bytes    INTEGER NOT NULL,
+            write_bytes   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_snapshot_processes ON snapshot_processes (snapshot_id);
         """;
 
     private readonly SqliteConnection _c;

@@ -48,3 +48,6 @@ public sealed record FileFactRow(DateTime TimeUtc, string Path, long Size, DateT
 
 /// <summary>Spacing of one program's new connections to one remote end within an hour (beaconing statistics).</summary>
 public sealed record BeaconRow(DateTime HourUtc, string? Image, string RemoteAddress, int RemotePort, int Connections, double IntervalMeanSeconds, double IntervalStdDevSeconds);
+
+/// <summary>One frozen copy of the ring buffer. <paramref name="Frames"/> 2-second frames from <paramref name="FirstUtc"/> to <paramref name="LastUtc"/>.</summary>
+public sealed record SnapshotRow(DateTime TakenUtc, string? Reason, DateTime? FirstUtc, DateTime? LastUtc, int Frames);

@@ -31,12 +31,14 @@ internal sealed class EtwDiskCollector : IDisposable
     private int _maintenanceRunning;
 
     private readonly NetCounter? _net;
+    private readonly Srv.Core.Metrics.IoCounter? _io;
 
     /// <summary>Every process start and stop, on the ETW thread; handlers must be quick.</summary>
     public event Action<Srv.Core.Processes.ProcessLifecycle>? ProcessLifecycle;
 
-    public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files, NetCounter? net = null)
+    public EtwDiskCollector(WindowAggregator aggregator, ProcessInfoCache processes, FileTable files, NetCounter? net = null, Srv.Core.Metrics.IoCounter? io = null)
     {
+        _io = io;
         _aggregator = aggregator;
         _processes = processes;
         _files = files;
@@ -218,13 +220,17 @@ internal sealed class EtwDiskCollector : IDisposable
         }
 
         long size = d.TransferSize;
-        _aggregator.Add(_resolver.Disk(
+        var sample = _resolver.Disk(
             d.TimeStamp.ToUniversalTime(),
             _processes.Get(pid, d.ProcessName),
             d.FileKey,
             d.FileName,
             isRead ? size : 0,
-            isRead ? 0 : size));
+            isRead ? 0 : size);
+        _aggregator.Add(sample);
+
+        // Per-process disk bytes for the 2-second ring buffer, after lazy-writer attribution.
+        _io?.Add(sample.ProcessId, sample.ReadBytes, sample.WriteBytes);
     }
 
     private void OnFile(FileIOReadWriteTraceData f, bool isRead)

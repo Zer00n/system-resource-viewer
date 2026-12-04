@@ -66,6 +66,31 @@ public sealed class EventReader(string dataDir)
             """,
             r => new BeaconRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetDouble(5), r.GetDouble(6)));
 
+    public IReadOnlyList<SnapshotRow> Snapshots(DateTime fromUtc, DateTime toUtc, int limit = 1_000) =>
+        Query(fromUtc, toUtc, limit, """
+            SELECT taken_ms, reason, first_ms, last_ms, frames FROM snapshots
+            WHERE taken_ms >= $f AND taken_ms < $t ORDER BY taken_ms LIMIT $l;
+            """,
+            r => new SnapshotRow(DayFile.Utc(r.GetInt64(0)), S(r, 1), r.IsDBNull(2) ? null : DayFile.Utc(r.GetInt64(2)), r.IsDBNull(3) ? null : DayFile.Utc(r.GetInt64(3)), r.GetInt32(4)));
+
+    /// <summary>The frames of the snapshot taken at <paramref name="takenUtc"/> (millisecond precision), or empty.</summary>
+    public IReadOnlyList<Srv.Core.Metrics.MetricFrame> SnapshotFrames(DateTime takenUtc)
+    {
+        var system = Query(takenUtc, takenUtc.AddMilliseconds(1), 100_000, """
+            SELECT y.time_ms, y.cpu, y.memory_used FROM snapshot_system y JOIN snapshots s ON s.id = y.snapshot_id
+            WHERE s.taken_ms >= $f AND s.taken_ms < $t ORDER BY y.time_ms LIMIT $l;
+            """,
+            r => (Ms: r.GetInt64(0), Cpu: r.IsDBNull(1) ? (double?)null : r.GetDouble(1), Memory: r.GetInt64(2)));
+        var processes = Query(takenUtc, takenUtc.AddMilliseconds(1), 5_000_000, """
+            SELECT p.time_ms, p.pid, i.text, p.cpu, p.working_set, p.private_bytes, p.read_bytes, p.write_bytes
+            FROM snapshot_processes p JOIN snapshots s ON s.id = p.snapshot_id JOIN strings i ON i.id = p.image_id
+            WHERE s.taken_ms >= $f AND s.taken_ms < $t LIMIT $l;
+            """,
+            r => (Ms: r.GetInt64(0), P: new Srv.Core.Metrics.ProcessMetric(r.GetInt32(1), r.GetString(2), (float)r.GetDouble(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), r.GetInt64(7))))
+            .ToLookup(x => x.Ms, x => x.P);
+        return system.Select(y => new Srv.Core.Metrics.MetricFrame(DayFile.Utc(y.Ms), y.Cpu, y.Memory, processes[y.Ms].ToList())).ToList();
+    }
+
     private List<T> Query<T>(DateTime fromUtc, DateTime toUtc, int limit, string sql, Func<SqliteDataReader, T> map)
     {
         var result = new List<T>();

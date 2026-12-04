@@ -1,6 +1,7 @@
 using System.Security.Principal;
 using System.Text.Json;
 using Srv.Core;
+using Srv.Core.Metrics;
 using Srv.Core.Network;
 using Srv.Core.Processes;
 using Srv.Storage;
@@ -20,6 +21,37 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
     private readonly object _gate = new();
     private CollectorStatus _status = CollectorStatus.Idle(IsAdministrator()) with { Mode = mode };
     private EtwDiskCollector? _etw;
+    private MetricRing? _ring;
+    private EventStore? _events;
+
+    /// <summary>Recent 2-second frames, cut for a reader (see <see cref="ICollectorControl.RecentAsync"/>). Empty when not running.</summary>
+    public IReadOnlyList<MetricFrame> Recent(int minutes, int top) =>
+        _ring is { } r ? MetricFrames.Top(r.Since(DateTime.UtcNow.AddMinutes(-Math.Clamp(minutes, 1, 30))), Math.Clamp(top, 1, 50)) : [];
+
+    /// <summary>Writes the whole ring buffer into today's event file.</summary>
+    public async Task<FreezeResult> FreezeAsync(string? reason)
+    {
+        if (_ring is not { } ring)
+        {
+            return new FreezeResult(null, 0, "没有在采集，内存里没有可冻结的数据。");
+        }
+
+        if (_events is not { } events)
+        {
+            return new FreezeResult(null, 0, "采集没有写数据库（--no-db），无法保存快照。");
+        }
+
+        var frames = ring.All();
+        try
+        {
+            var row = await events.WriteSnapshotAsync(DateTime.UtcNow, reason, frames);
+            return new FreezeResult(row.TakenUtc, row.Frames, null);
+        }
+        catch (IOException e)
+        {
+            return new FreezeResult(null, 0, e.Message);
+        }
+    }
 
     /// <summary>Shrinks the file-name table (see <see cref="EtwDiskCollector.Trim"/>). No-op when not running.</summary>
     public void Trim(int level) => _etw?.Trim(level);
@@ -68,7 +100,8 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         var sysmonWindow = new SysmonWindow();
 
         var net = new NetCounter();
-        using var etw = new EtwDiskCollector(aggregator, processes, files, net);
+        var io = new IoCounter();
+        using var etw = new EtwDiskCollector(aggregator, processes, files, net, io);
         etw.Start(options.FileIo, TimeSpan.FromMinutes(options.RundownMinutes));
         _etw = etw;
         using var sampler = new WindowsResourceSampler();
@@ -97,6 +130,7 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         // The day files of the new storage (events-YYYY-MM-DD.db) and their monthly roll-up.
         await using var events = options.DataDir is null ? null : new EventStore(options.DataDir, options.EventRetainDays);
         events?.Start();
+        _events = events;
         var metrics = options.DataDir is null ? null : new MetricsStore(options.DataDir);
 
         // Process runs get a key from (PID, start time) and are linked to their parent's run.
@@ -206,6 +240,14 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
 
             jsonl = new StreamWriter(options.JsonlPath, append: true) { AutoFlush = true };
         }
+
+        // Every 2 seconds: every process into the 30-minute ring buffer, and per minute and program into
+        // minute_metrics. Its own sampler, so the window's CPU figures are not disturbed.
+        var ring = new MetricRing();
+        var minutes = new MinuteRollup();
+        using var ringStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var ringLoop = Task.Run(() => RunRing(ring, minutes, processes, io, events, ringStop.Token), CancellationToken.None);
+        _ring = ring;
 
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.IntervalSeconds));
@@ -335,6 +377,15 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         {
             // Stopping: write the buckets still open, partial as they are.
             SaveNetwork(all: true);
+            ringStop.Cancel();
+            await ringLoop;
+            foreach (var m in minutes.TakeFinished(DateTime.UtcNow, all: true))
+            {
+                events?.Add(new MinuteMetricRow(m.MinuteUtc, m.Image, m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes));
+            }
+
+            _ring = null;
+            _events = null;
             _etw = null;
             sysmon?.Dispose();
             jsonl?.Dispose();
@@ -350,6 +401,42 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
         }
 
         Console.WriteLine("Collection stopped.");
+    }
+
+    private static async Task RunRing(MetricRing ring, MinuteRollup minutes, ProcessInfoCache processes, IoCounter io, EventStore? events, CancellationToken ct)
+    {
+        using var sampler = new WindowsResourceSampler(gpu: false);
+        var builder = new FrameBuilder(Environment.ProcessorCount);
+        using var timer = new PeriodicTimer(MetricRing.DefaultStep);
+        try
+        {
+            builder.Next(sampler.Sample(), io.Flush(), (_, n) => n);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    var frame = builder.Next(sampler.Sample(), io.Flush(), (pid, name) => processes.Get(pid, name).Path ?? name);
+                    if (frame is null)
+                    {
+                        continue;
+                    }
+
+                    ring.Add(frame);
+                    minutes.Add(frame);
+                    foreach (var m in minutes.TakeFinished(frame.TimeUtc))
+                    {
+                        events?.Add(new MinuteMetricRow(m.MinuteUtc, m.Image, m.CpuAvg, m.CpuMax, m.MemoryMax, m.ReadBytes, m.WriteBytes));
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or OutOfMemoryException)
+                {
+                    Console.Error.WriteLine("Ring buffer sample failed: " + e.Message);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     /// <summary>

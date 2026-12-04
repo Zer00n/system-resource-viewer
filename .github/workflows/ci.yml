@@ -162,8 +162,28 @@ jobs:
             $c = Invoke-RestMethod "$base/api/collector" -Headers $h
             Write-Host "collected from the page: $($c.windows) windows, sysmon: $($c.sysmon), error: $($c.lastError)"
             if ($c.windows -lt 1) { throw "no window collected after starting from the page" }
+            # Ring buffer and freeze (M2-4): 2-second frames of every process, written whole on request.
+            $recent = @(Invoke-RestMethod "$base/api/metrics/recent?minutes=5&top=5" -Headers $h)
+            $withIo = @($recent | Where-Object { $_.processes | Where-Object { $_.readBytes -gt 0 -or $_.writeBytes -gt 0 } })
+            Write-Host "ring buffer: $($recent.Count) frames, $($withIo.Count) with disk I/O, last cpu $($recent[-1].cpuPercent)%"
+            if ($recent.Count -lt 8) { throw "expected about 12 two-second frames, got $($recent.Count)" }
+            if ($withIo.Count -lt 1) { throw "no frame carried per-process disk I/O" }
+            $frozen = Invoke-RestMethod "$base/api/metrics/freeze?reason=ci" -Method Post -Headers $h
+            Write-Host "frozen: $($frozen | ConvertTo-Json -Compress)"
+            if ($frozen.frames -lt $recent.Count) { throw "freeze wrote fewer frames than the buffer holds" }
             $c = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
             if ($c.running) { throw "collector did not stop" }
+            $snaps = @(Invoke-RestMethod "$base/api/events/snapshots?hours=1" -Headers $h)
+            if (-not ($snaps | Where-Object { $_.reason -eq "ci" -and $_.frames -eq $frozen.frames })) { throw "snapshot not listed: $($snaps | ConvertTo-Json -Compress)" }
+            $t = $snaps[-1].takenUtc
+            $taken = [Uri]::EscapeDataString($(if ($t -is [datetime]) { $t.ToUniversalTime().ToString("o") } else { "$t" }))
+            $back = @(Invoke-RestMethod "$base/api/events/snapshot?taken=$taken&top=1000" -Headers $h)
+            $perFrame = ($back | ForEach-Object { $_.processes.Count } | Measure-Object -Minimum).Minimum
+            Write-Host "snapshot read back: $($back.Count) frames, at least $perFrame processes each"
+            if ($back.Count -ne $frozen.frames -or $perFrame -lt 50) { throw "snapshot did not keep every process of every frame" }
+            $minutes = @(Invoke-RestMethod "$base/api/events/minutes?hours=1" -Headers $h)
+            Write-Host "minute metrics: $($minutes.Count) rows, e.g. $($minutes[0] | ConvertTo-Json -Compress)"
+            if ($minutes.Count -lt 1) { throw "no minute metrics written" }
             $s = Invoke-RestMethod "$base/api/sysmon" -Headers $h
             Write-Host "sysmon: $($s.plan.stage) - $($s.plan.summary)"
             Write-Host "sysmon facts: $($s.plan.facts | ConvertTo-Json -Compress -Depth 4)"
