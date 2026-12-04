@@ -32,7 +32,7 @@ public sealed record NetworkProgram(
     int DestinationCount,
     IReadOnlyList<NetworkDestination> Destinations);
 
-/// <summary>Who talked to whom over a time range, from Sysmon events 3 and 22.</summary>
+/// <summary>Who talked to whom over a time range: kernel ETW flows and DNS-Client lookups, or Sysmon events 3 and 22 for older data.</summary>
 /// <param name="Recorded">False when no database in the range has network tables (data from before this version).</param>
 public sealed record NetworkReport(
     DateTime FromUtc,
@@ -50,10 +50,55 @@ public sealed partial class AwayReportBuilder
     /// <summary>Sums network connections and DNS queries per program and per destination.</summary>
     /// <param name="topPrograms">Programs returned, most active first.</param>
     /// <param name="topDestinations">Destinations returned per program and overall.</param>
+    /// <remarks>
+    /// Kernel ETW flows and DNS-Client lookups from the day files (M2-3) are used when the range has any;
+    /// otherwise Sysmon events 3 and 22 from the window databases (data from before, or without the new store).
+    /// </remarks>
     public NetworkReport Network(DateTime fromUtc, DateTime toUtc, int topPrograms = 20, int topDestinations = 10)
     {
-        var windows = ReadWindows(fromUtc, toUtc).Where(w => w.EndUtc > fromUtc && w.EndUtc <= toUtc).ToList();
         var dest = new Dictionary<(string Path, string Name), DestSum>();
+        var recorded = FromEvents(fromUtc, toUtc, dest) || FromSysmon(fromUtc, toUtc, dest);
+        return Finish(fromUtc, toUtc, recorded, dest, topPrograms, topDestinations);
+    }
+
+    private bool FromEvents(DateTime fromUtc, DateTime toUtc, Dictionary<(string, string), DestSum> dest)
+    {
+        var events = new Events.EventReader(dataDir);
+        // Buckets are 5 minutes (flows) and 1 hour (DNS): take those that start inside the range.
+        var flows = events.NetFlows(fromUtc, toUtc, 200_000);
+        var lookups = events.Dns(fromUtc, toUtc, 100_000);
+        if (flows.Count == 0 && lookups.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var f in flows)
+        {
+            var path = f.Image ?? "System";
+            var d = Get(dest, WinFileName(path), path, f.RemoteAddress);
+            d.AddAddress(f.RemoteAddress);
+            var n = Math.Max(1, f.Connections);
+            d.Ports[f.RemotePort] = d.Ports.GetValueOrDefault(f.RemotePort) + n;
+            d.Inbound |= !f.Outbound;
+            d.Connections += n;
+            d.Seen(f.BucketUtc, f.BucketUtc.AddMinutes(5));
+        }
+
+        foreach (var l in lookups)
+        {
+            var path = l.Image ?? "System";
+            var d = Get(dest, WinFileName(path), path, l.Name);
+            d.Answered |= l.Status == 0;
+            d.Lookups += l.Count;
+            d.Seen(l.BucketUtc, l.BucketUtc.AddHours(1));
+        }
+
+        return true;
+    }
+
+    private bool FromSysmon(DateTime fromUtc, DateTime toUtc, Dictionary<(string, string), DestSum> dest)
+    {
+        var windows = ReadWindows(fromUtc, toUtc).Where(w => w.EndUtc > fromUtc && w.EndUtc <= toUtc).ToList();
         var recorded = false;
 
         foreach (var group in windows.GroupBy(w => w.File))
@@ -113,6 +158,11 @@ public sealed partial class AwayReportBuilder
             }
         }
 
+        return recorded;
+    }
+
+    private static NetworkReport Finish(DateTime fromUtc, DateTime toUtc, bool recorded, Dictionary<(string, string), DestSum> dest, int topPrograms, int topDestinations)
+    {
         var programs = dest.Values
             .GroupBy(d => d.Path, StringComparer.OrdinalIgnoreCase)
             .Select(g => new

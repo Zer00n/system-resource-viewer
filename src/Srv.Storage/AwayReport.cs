@@ -38,6 +38,9 @@ public sealed record AwayReport(
     IReadOnlyDictionary<int, long> SysmonCounts)
 {
     public TimeSpan Duration => EndUtc - StartUtc;
+
+    /// <summary>What the targeted watchers recorded in the period (persistence keys, new executables, services, tasks, installs, Defender).</summary>
+    public IReadOnlyList<Events.WatchEventRow> SystemChanges { get; init; } = [];
 }
 
 /// <summary>
@@ -137,6 +140,12 @@ public sealed partial class AwayReportBuilder(string dataDir)
             ReadSysmon(c, ids, sysmon);
         }
 
+        // Kernel ETW sees every process start, also those Sysmon is not installed for: prefer it when present.
+        if (StartsFromEvents(period.StartUtc, period.EndUtc) is { Count: > 0 } etw)
+        {
+            starts = etw;
+        }
+
         return new AwayReport(
             period.StartUtc,
             period.EndUtc,
@@ -148,7 +157,10 @@ public sealed partial class AwayReportBuilder(string dataDir)
             Top(disk, topPrograms),
             Top(file, topPrograms),
             starts.OrderBy(s => s.TimeUtc).ToList(),
-            sysmon);
+            sysmon)
+        {
+            SystemChanges = WatchEvents(period.StartUtc, period.EndUtc, 500),
+        };
     }
 
     private static void ReadPrograms(
@@ -205,6 +217,43 @@ public sealed partial class AwayReportBuilder(string dataDir)
                 }
             }
         }
+    }
+
+    /// <summary>Changes the targeted watchers recorded (M2-5): persistence keys, startup and task folders, new executables, service / task / MSI / Defender events.</summary>
+    public IReadOnlyList<Events.WatchEventRow> WatchEvents(DateTime fromUtc, DateTime toUtc, int limit = 2000) =>
+        new Events.EventReader(dataDir).WatchEvents(fromUtc, toUtc, limit);
+
+    /// <summary>The file name of a Windows path, also when this code runs elsewhere (tests).</summary>
+    private static string WinFileName(string path) => path[(path.LastIndexOfAny(['\\', '/']) + 1)..];
+
+    /// <summary>At most this many starts per report from the day files (a build can start thousands).</summary>
+    public const int MaxEventStarts = 5000;
+
+    /// <summary>Process starts from the day files (M2-2), with the parent's program found by its process key.</summary>
+    private List<AwayProcessStart> StartsFromEvents(DateTime fromUtc, DateTime toUtc)
+    {
+        var reader = new Events.EventReader(dataDir);
+        var inRange = reader.ProcessEvents(fromUtc, toUtc, 200_000).Where(e => e.Kind == "start").ToList();
+        if (inRange.Count == 0)
+        {
+            return [];
+        }
+
+        // Parents usually started earlier: look back a day for their start or backfilled row.
+        var images = reader.ProcessEvents(fromUtc.AddDays(-1), toUtc, 500_000)
+            .Where(e => e.Kind != "stop" && e.Image is not null)
+            .GroupBy(e => e.ProcessKey)
+            .ToDictionary(g => g.Key, g => g.First().Image!);
+        return inRange
+            .OrderByDescending(e => e.TimeUtc)
+            .Take(MaxEventStarts)
+            .Select(e => new AwayProcessStart(
+                e.TimeUtc,
+                WinFileName(e.Image ?? "?"),
+                e.Image ?? "?",
+                e.CommandLine,
+                e.ParentKey is { } pk && images.TryGetValue(pk, out var parent) ? parent : null))
+            .ToList();
     }
 
     private static void ReadStarts(SqliteConnection c, string ids, List<AwayProcessStart> starts)
