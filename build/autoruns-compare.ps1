@@ -36,7 +36,7 @@ $raw = Join-Path $work "autoruns.tsv"
 $p = Start-Process $exe -ArgumentList "-accepteula", "-nobanner", "-a", "*", "-ct", "*" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $raw
 if ($p.ExitCode -ne 0) { Write-Host "autorunsc exited with $($p.ExitCode)" }
 $bytes = [IO.File]::ReadAllBytes($raw)
-$text = if ($bytes.Length -gt 1 -and $bytes[1] -eq 0) { [Text.Encoding]::Unicode.GetString($bytes) } else { [Text.Encoding]::UTF8.GetString($bytes) }
+$text = if ($bytes.Length -gt 1 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or $bytes[1] -eq 0)) { [Text.Encoding]::Unicode.GetString($bytes) } else { [Text.Encoding]::UTF8.GetString($bytes) }
 # Skip anything before the header line (blank lines, a banner).
 $lines = $text.TrimStart([char]0xFEFF) -split "`r?`n"
 $start = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l -match "Entry Location" })
