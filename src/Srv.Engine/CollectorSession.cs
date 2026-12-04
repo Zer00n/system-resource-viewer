@@ -398,6 +398,10 @@ internal sealed class CollectorSession(Options options, bool echoWindows, Func<T
             _ring = null;
             _events = null;
             _etw = null;
+
+            // Stop the kernel session before the file-facts worker, the watchers and the event store
+            // are disposed, so no ETW callback reaches them afterwards.
+            etw.Dispose();
             sysmon?.Dispose();
             jsonl?.Dispose();
             Update(s => s with { Running = false });

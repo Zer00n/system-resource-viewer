@@ -255,8 +255,15 @@ internal sealed class EtwDiskCollector : IDisposable
         }
     }
 
+    private int _disposed;
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
         _maintenance?.Dispose();
         _session?.Dispose();
         _thread?.Join(TimeSpan.FromSeconds(3));

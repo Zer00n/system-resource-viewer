@@ -40,8 +40,21 @@ internal sealed class FileFacts : IDisposable
             return facts;
         }
 
-        if (_queued.TryAdd(path, 0) && !_queue.TryAdd(path))
+        if (Volatile.Read(ref _disposed) || !_queued.TryAdd(path, 0))
         {
+            return null;
+        }
+
+        try
+        {
+            if (!_queue.TryAdd(path))
+            {
+                _queued.TryRemove(path, out _);
+            }
+        }
+        catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException)
+        {
+            // Stopping: ETW can still deliver a process start or two after this was disposed.
             _queued.TryRemove(path, out _);
         }
 
@@ -99,8 +112,11 @@ internal sealed class FileFacts : IDisposable
         }
     }
 
+    private bool _disposed;
+
     public void Dispose()
     {
+        Volatile.Write(ref _disposed, true);
         _queue.CompleteAdding();
         _worker.Join(TimeSpan.FromSeconds(5));
         _queue.Dispose();
