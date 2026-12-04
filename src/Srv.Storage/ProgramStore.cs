@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using Srv.Core;
 
 namespace Srv.Storage;
 
@@ -116,7 +117,7 @@ public sealed class ProgramStore(string dataDir, Func<DateTime>? clock = null)
     private readonly object _gate = new();
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
 
-    public string FilePath => Path.Combine(dataDir, FileName);
+    public string FilePath => Path.Combine(DataLayout.UserDir(dataDir), FileName);
 
     /// <summary>When the store was first created; the learning period counts from here.</summary>
     public DateTime CreatedUtc

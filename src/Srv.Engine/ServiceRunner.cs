@@ -11,6 +11,7 @@ namespace Srv.Engine;
 /// <summary>
 /// What the Windows service does: collect without pause from boot on, restart collection if it
 /// fails, and answer the tray app over the service pipe (status, the user's idle time, trimming).
+/// Only this program may use the pipe (<see cref="PipeCallerCheck"/>).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class ServiceRunner(string dataDir)
@@ -49,7 +50,8 @@ internal sealed class ServiceRunner(string dataDir)
 
     public async Task RunAsync(CancellationToken ct)
     {
-        await using var pipe = new IpcServer(PipeNames.Service, HandleAsync, CreatePipe);
+        var callers = new PipeCallerCheck(Environment.ProcessPath ?? throw new InvalidOperationException("program path unknown"));
+        await using var pipe = new IpcServer(PipeNames.Service, HandleAsync, CreatePipe, callers.Refuse);
         pipe.Start();
         Console.WriteLine($"Service pipe: {PipeNames.Service}");
 

@@ -86,7 +86,7 @@ public sealed class LlmSettingsStore(string dataDir)
 
     private readonly object _gate = new();
 
-    private string Path => System.IO.Path.Combine(dataDir, FileName);
+    private string Path => System.IO.Path.Combine(DataLayout.UserDir(dataDir), FileName);
 
     /// <summary>"DPAPI" on Windows, "base64" elsewhere.</summary>
     public static string KeyProtection => OperatingSystem.IsWindows() ? "DPAPI" : "base64";

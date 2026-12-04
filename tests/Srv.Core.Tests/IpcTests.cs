@@ -26,9 +26,9 @@ public class IpcTests
         return "done";
     }
 
-    private static async Task<(IpcServer Server, IpcClient Client)> Start(string name, Func<System.IO.Pipes.NamedPipeServerStream, bool>? accept = null)
+    private static async Task<(IpcServer Server, IpcClient Client)> Start(string name, Func<System.IO.Pipes.NamedPipeServerStream, string?>? refuse = null)
     {
-        var server = new IpcServer(name, Handler, accept: accept);
+        var server = new IpcServer(name, Handler, refuse: refuse);
         server.Start();
         var client = await IpcClient.ConnectAsync(name, TimeSpan.FromSeconds(5));
         return (server, client);
@@ -101,16 +101,34 @@ public class IpcTests
     }
 
     [Fact]
-    public async Task Refused_client_gets_no_answer()
+    public async Task Refused_client_is_told_why_and_dropped()
     {
         var name = Name();
-        var server = new IpcServer(name, Handler, accept: _ => false);
+        var calls = 0;
+        var server = new IpcServer(name, (call, ct) => { Interlocked.Increment(ref calls); return Handler(call, ct); }, refuse: _ => "not our program");
         server.Start();
         await using (server)
         {
             await using var client = await IpcClient.ConnectAsync(name, TimeSpan.FromSeconds(5));
+            var e = await Assert.ThrowsAsync<IpcException>(() => client.CallAsync("echo", new Echo("x", 0)));
+            Assert.Equal("not our program", e.Message);
             await Assert.ThrowsAnyAsync<IOException>(() => client.CallAsync("echo", new Echo("x", 0)));
-            Assert.True(server.Refused >= 1);
+            Assert.Equal(1, server.Refused);
+            Assert.Equal(0, calls);
+        }
+    }
+
+    [Fact]
+    public async Task A_failing_check_refuses()
+    {
+        var name = Name();
+        var server = new IpcServer(name, Handler, refuse: _ => throw new InvalidOperationException("boom"));
+        server.Start();
+        await using (server)
+        {
+            await using var client = await IpcClient.ConnectAsync(name, TimeSpan.FromSeconds(5));
+            var e = await Assert.ThrowsAsync<IpcException>(() => client.CallAsync("echo", new Echo("x", 0)));
+            Assert.Contains("could not be checked", e.Message);
         }
     }
 

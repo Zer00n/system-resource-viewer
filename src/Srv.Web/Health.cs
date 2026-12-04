@@ -228,7 +228,15 @@ public sealed class HealthMonitor(string dataDir, AppSettingsStore settings, ICo
         var days = new Dictionary<DateOnly, long>();
         if (Directory.Exists(full))
         {
-            foreach (var f in new DirectoryInfo(full).EnumerateFiles())
+            // The page's own files sit in the user folder in service mode; count them too.
+            var user = new DirectoryInfo(Path.Combine(full, DataLayout.UserFolder));
+            var files = new DirectoryInfo(full).EnumerateFiles();
+            if (user.Exists)
+            {
+                files = files.Concat(user.EnumerateFiles());
+            }
+
+            foreach (var f in files)
             {
                 long len;
                 try
@@ -344,7 +352,7 @@ public sealed class HealthMonitor(string dataDir, AppSettingsStore settings, ICo
                 var bytes = data.Days.FirstOrDefault(d => d.Day == day)?.Bytes ?? 0;
                 actions.Add(SqliteWindowStore.DeleteFiles(file)
                     ? $"删除 {day:yyyy-MM-dd} 的数据（{HealthPolicy.ByteFormat(bytes)}）"
-                    : $"{day:yyyy-MM-dd} 的数据正被占用，下次再删");
+                    : $"{day:yyyy-MM-dd} 的数据暂时删不掉（正被占用，或在服务模式下只有服务能删），下次再试");
             }
 
             if (plan.CollectGarbage)
