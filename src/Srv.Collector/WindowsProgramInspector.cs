@@ -25,7 +25,7 @@ internal sealed class WindowsProgramInspector : IProgramInspector
             if ($s.SignerCertificate) { $n = $s.SignerCertificate.Subject }
             [void]$list.Add([pscustomobject]@{ p = $p; s = [string]$s.Status; n = $n })
           } catch {
-            [void]$list.Add([pscustomobject]@{ p = $p; s = 'Error'; n = '' })
+            [void]$list.Add([pscustomobject]@{ p = $p; s = 'Error'; n = '' + $_.Exception.Message })
           }
         }
         [IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $list.ToArray() -Compress), (New-Object System.Text.UTF8Encoding $false))
@@ -95,6 +95,10 @@ internal sealed class WindowsProgramInspector : IProgramInspector
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
+
+            // Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell at PowerShell 7's
+            // modules, and Get-AuthenticodeSignature then fails to load. Let it use its own default.
+            psi.Environment.Remove("PSModulePath");
             foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-In", input, "-Out", output })
             {
                 psi.ArgumentList.Add(a);
@@ -135,6 +139,7 @@ internal sealed class WindowsProgramInspector : IProgramInspector
             }
 
             using var doc = JsonDocument.Parse(json);
+            var reported = false;
             var items = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray().ToList() : [doc.RootElement];
             foreach (var e in items)
             {
@@ -145,6 +150,17 @@ internal sealed class WindowsProgramInspector : IProgramInspector
 
                 var status = e.TryGetProperty("s", out var s) ? s.GetString() : null;
                 var subject = e.TryGetProperty("n", out var n) ? n.GetString() : null;
+                if (status == "Error")
+                {
+                    if (!reported)
+                    {
+                        Console.Error.WriteLine($"Signature check failed for {pp.GetString()}: {subject}");
+                        reported = true;
+                    }
+
+                    subject = null;
+                }
+
                 result[pp.GetString() ?? string.Empty] = (Map(status), Signer(subject));
             }
         }
