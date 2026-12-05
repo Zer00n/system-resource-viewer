@@ -5,20 +5,20 @@ using Srv.Engine;
 namespace Srv.Collector;
 
 /// <summary>
-/// <c>srv-collector service …</c>: run as the Windows service, or install / remove / show it.
+/// <c>SystemResourceViewer service …</c>: run as the Windows service, or install / remove / show it.
 /// Without the service the program stays portable; see <see cref="WindowsServiceManager"/>.
 /// </summary>
 internal static class ServiceCommand
 {
     public const string Usage = """
-        srv-collector service - service mode: collect from boot on, before anyone signs in.
+        SystemResourceViewer service - service mode: collect from boot on, before anyone signs in.
 
         Usage:
-          srv-collector service install [--data-dir <path>] [--user <account or SID>]
+          SystemResourceViewer service install [--data-dir <path>] [--user <account or SID>]
                                                               Install and start the service (administrator)
-          srv-collector service uninstall                     Stop and remove the service; data stays (administrator)
-          srv-collector service status                        Show whether it is installed and running
-          srv-collector service --console [--data-dir <path>] Run the service's work in this console (for testing)
+          SystemResourceViewer service uninstall                     Stop and remove the service; data stays (administrator)
+          SystemResourceViewer service status                        Show whether it is installed and running
+          SystemResourceViewer service --console [--data-dir <path>] Run the service's work in this console (for testing)
 
         Installing copies the program to %ProgramFiles%\SystemResourceViewer, because a program that runs
         as SYSTEM must not be in a folder ordinary users can change. Afterwards only the service may

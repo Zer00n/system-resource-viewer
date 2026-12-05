@@ -1,6 +1,6 @@
 # System Resource Viewer 分析指南（给 agent）
 
-本程序是这台 Windows 电脑的“系统记忆”。`srv-collector mcp` 通过 MCP 提供 16 个只读工具，agent 用它们回答“开机后自动运行了什么”“昨天下午发生了什么”“这个程序是谁装的”“这个可疑项怎么看”这类问题。
+本程序是这台 Windows 电脑的“系统记忆”。`SystemResourceViewer mcp` 通过 MCP 提供 16 个只读工具，agent 用它们回答“开机后自动运行了什么”“昨天下午发生了什么”“这个程序是谁装的”“这个可疑项怎么看”这类问题。
 
 ## 必须遵守
 

@@ -11,7 +11,7 @@ namespace Srv.Engine;
 
 /// <summary>
 /// One collection run: kernel ETW, Sysmon and the database, from start until cancelled.
-/// Used by <c>srv-collector collect</c> (console) and by the app's "采集" button.
+/// Used by <c>SystemResourceViewer collect</c> (console) and by the app's "采集" button.
 /// </summary>
 /// <param name="idle">Where the user's idle time comes from; default: this session's last input.</param>
 /// <param name="mode">Reported in <see cref="CollectorStatus.Mode"/>.</param>

@@ -9,8 +9,8 @@ namespace Srv.Storage;
 /// <param name="EventsBytes">events-YYYY-MM-DD.db with its side files.</param>
 /// <param name="DiskBytes">srv-YYYY-MM-DD.db (per-window disk detail) with its side files.</param>
 /// <param name="Minutes">Minutes with per-program metrics, i.e. minutes the collector ran.</param>
-/// <param name="SelfCpuAvg">srv-collector.exe CPU as a share of the whole machine, averaged over <paramref name="Minutes"/>.</param>
-/// <param name="SelfMemoryMax">Largest srv-collector.exe memory in a minute.</param>
+/// <param name="SelfCpuAvg">SystemResourceViewer.exe CPU as a share of the whole machine, averaged over <paramref name="Minutes"/>.</param>
+/// <param name="SelfMemoryMax">Largest SystemResourceViewer.exe memory in a minute.</param>
 /// <param name="EventsLost">ETW events the kernel dropped (from the per-window records).</param>
 public sealed record CapacityDay(
     DateOnly Day,
@@ -113,12 +113,14 @@ public sealed record CapacityReport(
             minutes = (int)Scalar(c, "SELECT COUNT(DISTINCT minute_ms) FROM minute_metrics;");
             using (var cmd = c.CreateCommand())
             {
-                // Every srv-collector.exe (page and service) summed per minute, averaged over the minutes collected.
+                // Every copy of this program (page and service) summed per minute, averaged over the minutes collected:
+                // SystemResourceViewer.exe, the download as named (SystemResourceViewer-1.0.42-win-x64.exe),
+                // and srv-collector.exe from before the rename.
                 cmd.CommandText = """
                     SELECT SUM(cpu), MAX(cpu), MAX(mem) FROM (
                         SELECT m.minute_ms, SUM(m.cpu_avg) AS cpu, SUM(m.memory_max) AS mem
                         FROM minute_metrics m JOIN strings s ON s.id = m.image_id
-                        WHERE lower(s.text) LIKE '%srv-collector.exe'
+                        WHERE lower(s.text) LIKE '%systemresourceviewer%.exe' OR lower(s.text) LIKE '%srv-collector.exe'
                         GROUP BY m.minute_ms);
                     """;
                 using var r = cmd.ExecuteReader();

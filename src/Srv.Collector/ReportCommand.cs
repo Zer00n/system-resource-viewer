@@ -7,15 +7,15 @@ using Srv.Storage;
 namespace Srv.Collector;
 
 /// <summary>
-/// <c>srv-collector report</c>: reads the daily databases and prints what happened while the user was away.
+/// <c>SystemResourceViewer report</c>: reads the daily databases and prints what happened while the user was away.
 /// Needs no administrator rights and does not touch ETW or Sysmon.
 /// </summary>
 internal static class ReportCommand
 {
     public const string Usage = """
-        srv-collector report - what the computer did while you were away.
+        SystemResourceViewer report - what the computer did while you were away.
 
-        Usage: srv-collector report [options]   (no administrator rights needed)
+        Usage: SystemResourceViewer report [options]   (no administrator rights needed)
 
           --data-dir <path>       Folder with the daily SQLite files (same default as the collector)
           --hours <n>             Look back this many hours from now (default 24)

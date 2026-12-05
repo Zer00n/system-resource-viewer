@@ -152,7 +152,7 @@ Atomic Red Team、真实样本、多机差异这三类场景需要你的隔离�
 
 **进度（2026-12-05，PR 20）**：M6-1、M6-2 完成，报告见 `docs/eval-report.md`。CI 场景召回 28 / 28，背景“高危”“疑似”为 0；评测查出 MCP 打分的文件时间缺陷（PE_TIMESTAMP_ANOMALY 误报 129 个干净文件）和两处规则误报，均已修复。权重保持初始值，2026-12-05 已确认（Q7）。
 
-**你本机验证**：连续采集 3 天后跑 `srv-collector capacity`（T5）；用 `eval/agent/run-agent-eval.py` 跑一次真实 agent，得到证据引用有效率和 token（T8）；国产软件机器上的背景命中（T6）。
+**你本机验证**：连续采集 3 天后跑 `SystemResourceViewer capacity`（T5）；用 `eval/agent/run-agent-eval.py` 跑一次真实 agent，得到证据引用有效率和 token（T8）；国产软件机器上的背景命中（T6）。
 
 ## 顺序与节奏
 

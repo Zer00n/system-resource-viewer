@@ -12,8 +12,8 @@
 |---|---|---|
 | T2 | `StartupApproved` 值首字节含义（02 / 06 启用、03 禁用） | M3-1 按首字节奇数为禁用实现，CI 写入 03 后读成“已禁用”；在任务管理器里点禁用是否就写 03 需要你本机核实 |
 | T3 | Kernel-Boot 27 的 boot type 字段取值与冷启动 / 快速启动 / 休眠恢复的对应；现代待机机器上 Kernel-Power 506 / 507 是否出现 | M1-4 已按 0 冷启动、1 快速启动、2 休眠恢复实现；CI runner 只有开机类事件，冷启动 / 快速启动 / 睡眠唤醒需要你本机看 `/api/sessions` 核实 |
-| T5 | 真实环境每天数据量（目标 ≤ 50 MB）、采集进程 CPU < 1 %、内存 < 200 MB | 你本机连续采集 3 天后运行 `srv-collector capacity --md capacity.md`，结果写进 eval-report §7。CI 只采集几分钟，只证明工具可用 |
-| T6 | 日常机器上“高危”是否为 0；国产软件命中哪些规则、说明是否看得懂 | M4 在 CI 的干净 runner 上核对“高危”为 0；M6 评测里 CI 背景“高危”“疑似”都是 0。你本机打开“可疑项”看一眼，或导出夹具后跑 `srv-collector eval --fixture <夹具>` |
+| T5 | 真实环境每天数据量（目标 ≤ 50 MB）、采集进程 CPU < 1 %、内存 < 200 MB | 你本机连续采集 3 天后运行 `SystemResourceViewer capacity --md capacity.md`，结果写进 eval-report §7。CI 只采集几分钟，只证明工具可用 |
+| T6 | 日常机器上“高危”是否为 0；国产软件命中哪些规则、说明是否看得懂 | M4 在 CI 的干净 runner 上核对“高危”为 0；M6 评测里 CI 背景“高危”“疑似”都是 0。你本机打开“可疑项”看一眼，或导出夹具后跑 `SystemResourceViewer eval --fixture <夹具>` |
 | T8 | Claude Code 通过 MCP 能否答好四个典型问题（开机后自动运行了什么、昨天下午发生了什么、这个程序是谁装的、这个可疑项怎么看） | M5 在 CI 里用 MCP 客户端逐个调用 16 个工具并核对行数上限和只读；回答质量需要你本机接入 Claude Code 后问一遍。M6 提供了 `eval/agent/run-agent-eval.py`，一次跑完 6 个问题并给出证据引用有效率、token 和耗时（eval-report §4、§5） |
 
 ## 已定

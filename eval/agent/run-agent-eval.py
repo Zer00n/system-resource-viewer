@@ -2,7 +2,7 @@
 and measures what task book §9.3 asks for: tokens and time per question, and how many of the evidence
 fields the answer cites really exist in the tools' answers (citations.py).
 
-usage: python run-agent-eval.py --server <srv-collector.exe | srv-eval> --fixture <folder|zip> --out <results.json>
+usage: python run-agent-eval.py --server <SystemResourceViewer.exe | srv-eval> --fixture <folder|zip> --out <results.json>
                                 [--questions eval/questions.json] [--only boot,suspect] [--model <model>] [--md <out.md>]
 
 Needs the `claude` CLI signed in. Only the MCP tools are available to the agent (no shell, no files), and

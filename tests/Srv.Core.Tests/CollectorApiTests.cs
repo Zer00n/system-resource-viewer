@@ -159,7 +159,7 @@ public sealed class CollectorApiTests : IAsyncDisposable
 
         public string? Error { get; set; }
 
-        public ServiceState State() => new(true, _installed, _installed, _installed ? @"C:\Program Files\SystemResourceViewer\srv-collector.exe" : null, null, false);
+        public ServiceState State() => new(true, _installed, _installed, _installed ? @"C:\Program Files\SystemResourceViewer\SystemResourceViewer.exe" : null, null, false);
 
         public Task<string?> InstallAsync(CancellationToken ct)
         {

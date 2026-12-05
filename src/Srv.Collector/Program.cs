@@ -4,14 +4,14 @@ using Srv.Web;
 
 ReportCommand.UseUtf8();
 
-// srv-collector                -> the page, browse mode; "采集" on the page starts collecting
-// srv-collector collect ...    -> collect in the console (the M1 behaviour)
-// srv-collector report ...     -> away reports as text
-// srv-collector sigcheck ...   -> native signature check on files or folders (diagnostic, CI)
-// srv-collector mcp ...        -> read-only MCP server over stdio for AI agents
-// srv-collector fixture ...    -> export a time window as a replayable fixture (M6)
-// srv-collector eval ...       -> rule recall and false positives on a fixture or the data folder (M6)
-// srv-collector capacity ...   -> data volume and own overhead per day (M6)
+// SystemResourceViewer                -> the page, browse mode; "采集" on the page starts collecting
+// SystemResourceViewer collect ...    -> collect in the console (the M1 behaviour)
+// SystemResourceViewer report ...     -> away reports as text
+// SystemResourceViewer sigcheck ...   -> native signature check on files or folders (diagnostic, CI)
+// SystemResourceViewer mcp ...        -> read-only MCP server over stdio for AI agents
+// SystemResourceViewer fixture ...    -> export a time window as a replayable fixture (M6)
+// SystemResourceViewer eval ...       -> rule recall and false positives on a fixture or the data folder (M6)
+// SystemResourceViewer capacity ...   -> data volume and own overhead per day (M6)
 var command = args.Length > 0 && !args[0].StartsWith('-') && args[0] != "/?" ? args[0] : null;
 var rest = command is null ? args : args[1..];
 switch (command)
@@ -64,19 +64,19 @@ static async Task<int> CollectAsync(string[] args)
 
     if (!OperatingSystem.IsWindows())
     {
-        Console.Error.WriteLine("srv-collector only runs on Windows.");
+        Console.Error.WriteLine("SystemResourceViewer only runs on Windows.");
         return 1;
     }
 
     if (!CollectorSession.IsAdministrator())
     {
-        Console.Error.WriteLine("Collecting needs administrator rights (kernel ETW). Run it from an elevated terminal, or start srv-collector without arguments and use the page.");
+        Console.Error.WriteLine("Collecting needs administrator rights (kernel ETW). Run it from an elevated terminal, or start SystemResourceViewer without arguments and use the page.");
         return 1;
     }
 
     if (WindowsServiceManager.Query().Running)
     {
-        Console.Error.WriteLine("The service is collecting already (service mode); a second collector would take over its ETW session. Stop it with 'srv-collector service uninstall' first.");
+        Console.Error.WriteLine("The service is collecting already (service mode); a second collector would take over its ETW session. Stop it with 'SystemResourceViewer service uninstall' first.");
         return 1;
     }
 

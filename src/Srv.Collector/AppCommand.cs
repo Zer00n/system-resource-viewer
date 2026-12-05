@@ -14,9 +14,9 @@ namespace Srv.Collector;
 internal static class AppCommand
 {
     public const string Usage = """
-        srv-collector - shows which programs keep the disk busy. Opens the page in your browser.
+        SystemResourceViewer - shows which programs keep the disk busy. Opens the page in your browser.
 
-        Usage: srv-collector [app] [options]
+        Usage: SystemResourceViewer [app] [options]
 
           --data-dir <path>       Folder with the daily SQLite files (default D:\SystemResourceViewer\data
                                   when D: exists, else %ProgramData%\SystemResourceViewer\data)
@@ -26,13 +26,13 @@ internal static class AppCommand
           -h, --help              Show this help
 
         Other commands:
-          srv-collector collect [options]   Collect in this console without the page (see collect --help)
-          srv-collector report [options]    Print away reports from the database (see report --help)
-          srv-collector service <command>   Service mode: install, uninstall, status (see service --help)
-          srv-collector mcp [options]       Read-only MCP server for AI agents over stdio (see mcp --help)
-          srv-collector fixture <command>   Export a time window as a replayable fixture (see fixture --help)
-          srv-collector eval [options]      Check rule recall and false positives on a fixture (see eval --help)
-          srv-collector capacity [options]  Data volume and own CPU / memory per day (see capacity --help)
+          SystemResourceViewer collect [options]   Collect in this console without the page (see collect --help)
+          SystemResourceViewer report [options]    Print away reports from the database (see report --help)
+          SystemResourceViewer service <command>   Service mode: install, uninstall, status (see service --help)
+          SystemResourceViewer mcp [options]       Read-only MCP server for AI agents over stdio (see mcp --help)
+          SystemResourceViewer fixture <command>   Export a time window as a replayable fixture (see fixture --help)
+          SystemResourceViewer eval [options]      Check rule recall and false positives on a fixture (see eval --help)
+          SystemResourceViewer capacity [options]  Data volume and own CPU / memory per day (see capacity --help)
         """;
 
     public static async Task<int> RunAsync(string[] args)
@@ -111,8 +111,8 @@ internal static class AppCommand
         var token = Srv.Web.WebServer.LoadOrCreateToken(dataDir);
         var loginUrl = new WebOptions(dataDir, port, token).LoginUrl;
 
-        // Tray icon: its notifications carry the alerts; "退出" in its menu quits like Ctrl+C.
-        using var tray = OperatingSystem.IsWindows() ? new TrayNotifier(loginUrl, () => quit.Cancel()) : null;
+        // Tray icon: its notifications carry the alerts, its icon the state; "退出" in its menu quits like Ctrl+C.
+        using var tray = OperatingSystem.IsWindows() ? new TrayNotifier(loginUrl, () => quit.Cancel(), () => control.Status) : null;
         tray?.Start();
 
         var options = new WebOptions(

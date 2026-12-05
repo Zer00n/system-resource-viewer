@@ -55,7 +55,7 @@ public sealed class WindowAggregator
     /// System32\drivers thousands of times per minute; listing it would hide what the user asked about.
     /// </summary>
     public static readonly IReadOnlyList<string> DefaultMonitorProcesses =
-        ["sysmon.exe", "sysmon64.exe", "srv-collector.exe"];
+        ["sysmon.exe", "sysmon64.exe", "SystemResourceViewer.exe", "srv-collector.exe"];
 
     private readonly object _gate = new();
     private readonly PathBucketer _bucketer;

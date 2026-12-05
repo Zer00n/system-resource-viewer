@@ -47,7 +47,7 @@ jobs:
 
       - name: Run the exe alone in an empty folder
         shell: pwsh
-        run: ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "${{ steps.v.outputs.version }}"
+        run: ./build/smoke-exe.ps1 -Exe publish/SystemResourceViewer.exe -Version "${{ steps.v.outputs.version }}"
 
       - name: Create the release
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
         run: |
           New-Item dist -ItemType Directory | Out-Null
           $name = "SystemResourceViewer-$env:VERSION-win-x64.exe"
-          Copy-Item publish/srv-collector.exe "dist/$name"
+          Copy-Item publish/SystemResourceViewer.exe "dist/$name"
           $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content "dist/$name.sha256" "$hash  $name" -NoNewline
           $notes = @"

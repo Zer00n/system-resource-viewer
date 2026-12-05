@@ -1,6 +1,6 @@
-"""Drives `srv-collector mcp` over stdio like an agent would, for CI (M5).
+"""Drives `SystemResourceViewer mcp` over stdio like an agent would, for CI (M5).
 
-usage: python mcp-check.py <srv-collector.exe> <data-dir> [full|recent|fixture]
+usage: python mcp-check.py <SystemResourceViewer.exe> <data-dir> [full|recent|fixture]
 
 full:   lists the tools, calls every one on the data folder, checks that none fails (except the
         expected refusals), that no answer holds more than 200 rows, and that no database changed.

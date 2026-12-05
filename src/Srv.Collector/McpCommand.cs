@@ -8,14 +8,14 @@ using Srv.Web;
 namespace Srv.Collector;
 
 /// <summary>
-/// <c>srv-collector mcp</c>: the read-only MCP server an agent (Claude Code, Antigravity…) starts over
+/// <c>SystemResourceViewer mcp</c>: the read-only MCP server an agent (Claude Code, Antigravity…) starts over
 /// stdio (task book §8). It opens the data folder's databases read-only and asks the service over its
 /// pipe for the ring buffer. Nothing is written to stdout but MCP messages.
 /// </summary>
 internal static class McpCommand
 {
     public const string Usage = """
-        Usage: srv-collector mcp [options]
+        Usage: SystemResourceViewer mcp [options]
 
         Serves the data folder to an AI agent over MCP (stdio). Read-only.
 
@@ -23,10 +23,10 @@ internal static class McpCommand
                               else D:\SystemResourceViewer\data)
           --no-redact         Do not mask passwords and tokens in command lines (settings: mcp.redact)
           --hide-user         Replace the user name in C:\Users\<name> paths (settings: mcp.hideUserName)
-          --fixture <path>    Replay a fixture (folder or .zip from 'srv-collector fixture export') instead of
+          --fixture <path>    Replay a fixture (folder or .zip from 'SystemResourceViewer fixture export') instead of
                               the data folder: its window end is "now" and file facts come from the fixture
 
-        Claude Code:  claude mcp add srv -- "C:\Program Files\SystemResourceViewer\srv-collector.exe" mcp
+        Claude Code:  claude mcp add srv -- "C:\Program Files\SystemResourceViewer\SystemResourceViewer.exe" mcp
         """;
 
     public static async Task<int> RunAsync(string[] args)

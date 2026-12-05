@@ -4,7 +4,7 @@ answer in characters, an estimate of its tokens (characters / 4; the model's rea
 eval/agent/run-agent-eval.py), and the largest list (must be ≤ 200).
 
 usage: python eval-chains.py <server-exe> <fixture-folder> <out.json> [--host srv-eval]
-       server-exe is srv-collector.exe, or srv-eval (tools/Srv.EvalHost) on Linux and macOS.
+       server-exe is SystemResourceViewer.exe, or srv-eval (tools/Srv.EvalHost) on Linux and macOS.
 """
 import json
 import os

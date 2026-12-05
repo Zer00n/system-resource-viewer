@@ -13,12 +13,13 @@
       document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     })();
   </script>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 256 256"><defs><linearGradient id="srv-logo-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f5c"/><stop offset="1" stop-color="#141733"/></linearGradient></defs><rect width="256" height="256" rx="56" fill="url(#srv-logo-bg)"/><circle cx="128" cy="128" r="84" fill="none" stroke="#f3e7c4" stroke-width="26"/><polyline points="20,136 84,136 110,80 146,184 172,136 236,136" fill="none" stroke="#338ced" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <h1>系统资源查看器</h1>
     </div>
     <nav id="ranges" class="seg" aria-label="时间范围">
@@ -414,7 +415,7 @@
       <label>学习期（小时）：第一次打开后的这段时间里出现的程序都当作原有的，不提醒<input name="learningHours" type="number" min="0" max="720" required></label>
       <label class="check"><input name="systemChanges" type="checkbox"> 新增启动项、服务、驱动、计划任务、软件时提醒</label>
       <h3>AI agent（MCP）</h3>
-      <p class="hint">Claude Code 等 agent 通过 <code>srv-collector mcp</code> 只读查询这台电脑的记录。下次 agent 启动它时生效。</p>
+      <p class="hint">Claude Code 等 agent 通过 <code>SystemResourceViewer mcp</code> 只读查询这台电脑的记录。下次 agent 启动它时生效。</p>
       <label class="check"><input name="mcpRedact" type="checkbox"> 遮住命令行里的密码、令牌和 Authorization 头</label>
       <label class="check"><input name="mcpHideUserName" type="checkbox"> 把路径里的用户名换成 &lt;user&gt;</label>
       <p id="settings-status" class="hint"></p>

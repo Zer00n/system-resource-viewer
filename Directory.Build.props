@@ -1,0 +1,12 @@
+<Project>
+
+  <!-- File version info for every assembly (Explorer's "Details" tab, Task Manager's description).
+       Names follow docs/brand.md. Version comes from each build (-p:Version in the release workflow). -->
+  <PropertyGroup>
+    <Product>System Resource Viewer</Product>
+    <Company>Zer00n</Company>
+    <Authors>Zer00n</Authors>
+    <Copyright>Copyright © 2026 Zer00n</Copyright>
+  </PropertyGroup>
+
+</Project>

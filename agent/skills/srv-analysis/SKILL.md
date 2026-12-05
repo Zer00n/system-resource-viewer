@@ -5,7 +5,7 @@ description: Analyse what this Windows PC did (boot, background programs, networ
 
 # System Resource Viewer analysis
 
-The `srv` MCP server (`srv-collector mcp`) is a read-only memory of this PC. Follow `agent/ANALYSIS_GUIDE.md` in the System Resource Viewer repository; the essentials:
+The `srv` MCP server (`SystemResourceViewer mcp`) is a read-only memory of this PC. Follow `agent/ANALYSIS_GUIDE.md` in the System Resource Viewer repository; the essentials:
 
 ## Rules
 
