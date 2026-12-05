@@ -42,10 +42,11 @@ public sealed record RuleStats(string Rule, int Weight, int Expected, int Hit, d
 public sealed record LevelCounts(int Hint, int Suspect, int High);
 
 /// <summary>One scored item, compact, for comparing runs and for review.</summary>
-public sealed record ItemRow(string Id, string Name, string? Path, int Score, string Level, bool Planted, IReadOnlyList<string> Rules, IReadOnlyList<string> Reductions);
+/// <param name="Whitelisted">The user whitelisted it; the evaluation scores it anyway, to measure the rules themselves.</param>
+public sealed record ItemRow(string Id, string Name, string? Path, int Score, string Level, bool Planted, bool Whitelisted, IReadOnlyList<string> Rules, IReadOnlyList<string> Reductions);
 
 /// <summary>Where the thresholds sit between the background and the planted items.</summary>
-/// <param name="BackgroundMax">Highest background score (whitelisted items excluded).</param>
+/// <param name="BackgroundMax">Highest background score.</param>
 /// <param name="PlantedHighMin">Lowest score among planted items expected to be high.</param>
 public sealed record Margins(int? BackgroundMax, int? PlantedHighMin, int? PlantedSuspectMin, int HighAt, int SuspectAt, int HintAt);
 
@@ -74,15 +75,16 @@ public sealed record EvalResult(
 /// <summary>
 /// Scores a scenario against a scoring run: which expected rules each planted item hit, recall per
 /// rule, how many background items reach each level, and the same with other weights (what-if).
+/// The user's whitelist is ignored: the evaluation measures the rules, not the user's choices.
 /// </summary>
 public static class Evaluator
 {
     public static EvalResult Run(Scenario scenario, IReadOnlyList<Suspect> scored, string source, string scoredAt, int filesChecked, IReadOnlyDictionary<string, int>? weights = null)
     {
         var planted = scenario.Planted is { Length: > 0 } pat ? new Regex(pat, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) : null;
+        var none = new Dictionary<string, int>();
         var items = scored
-            .Where(s => s.Whitelisted is null)
-            .Select(s => (S: s, Text: Text(s), Score: weights is null ? s.Score : Rescore(s, weights)))
+            .Select(s => (S: s, Text: Text(s), Score: Rescore(s with { Whitelisted = null }, weights ?? none)))
             .ToList();
         bool IsPlanted(string text) => planted?.IsMatch(text) ?? false;
 
@@ -146,7 +148,7 @@ public static class Evaluator
             margins,
             weights,
             items.OrderByDescending(i => i.Score).ThenBy(i => i.S.Id, StringComparer.Ordinal)
-                .Select(i => new ItemRow(i.S.Id, i.S.Name, i.S.Path, i.Score, SuspectLevel.Of(i.Score), IsPlanted(i.Text),
+                .Select(i => new ItemRow(i.S.Id, i.S.Name, i.S.Path, i.Score, SuspectLevel.Of(i.Score), IsPlanted(i.Text), i.S.Whitelisted is not null,
                     i.S.Hits.Select(h => h.Rule + "+" + (weights is null ? h.Weight : Weigh(h, weights)).ToString(CultureInfo.InvariantCulture)).ToList(),
                     i.S.Reductions.Select(r => r.Reason + "-" + r.Points.ToString(CultureInfo.InvariantCulture)).ToList()))
                 .ToList());

@@ -239,6 +239,43 @@ public sealed class FixtureEvalTests : IDisposable
     }
 
     [Fact]
+    public void Scenario_files_name_real_rules()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(dir, "SystemResourceViewer.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir)!;
+        }
+
+        var files = Directory.GetFiles(Path.Combine(dir, "eval", "scenarios"), "*.json");
+        Assert.NotEmpty(files);
+        var ids = SuspectRules.All.Select(r => r.Id).ToHashSet();
+        foreach (var f in files)
+        {
+            var sc = Scenario.Load(f);
+            Assert.False(string.IsNullOrEmpty(sc.Name));
+            Assert.NotEmpty(sc.Expect);
+            Assert.All(sc.Expect.SelectMany(e => e.Rules), r => Assert.Contains(r, ids));
+            Assert.All(sc.Expect, e => Assert.True(e.MinLevel is null or "hint" or "suspect" or "high", e.MinLevel));
+        }
+
+        var ci = Scenario.Load(Path.Combine(dir, "eval", "scenarios", "ci-harmless.json"));
+        Assert.Contains(ci.Expect, e => e.Match.Contains('\u202E') && e.Rules.Contains(SuspectRules.MasqRtlo));
+        Assert.Contains(ci.Expect, e => e.Optional && e.Rules.Contains(SuspectRules.PersistDefenderExclusion));
+    }
+
+    [Fact]
+    public void Evaluation_ignores_the_users_whitelist()
+    {
+        var s = new Suspect("file:C:\\Users\\Public\\srvci.exe", "file", "srvci.exe", @"C:\Users\Public\srvci.exe", 0, SuspectLevel.None,
+            [new RuleHit(SuspectRules.MasqSysprocPath, 60, true, []), new RuleHit(SuspectRules.LocPersistUserWritable, 30, true, [])], [], [], null, null, null, "sha256");
+        var r = Evaluator.Run(new Scenario("w", null, "srvci", [new Expectation("*srvci.exe*", [SuspectRules.MasqSysprocPath], "high")]), [s], "t", "now", 1);
+        Assert.True(r.AllHit);
+        Assert.Equal(90, r.Items.Single().Score);
+        Assert.True(r.Items.Single().Whitelisted);
+    }
+
+    [Fact]
     public async Task Capacity_report_measures_days_and_own_overhead()
     {
         await Seed();

@@ -8,7 +8,7 @@ on:
 jobs:
   build-test-smoke:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -635,7 +635,10 @@ jobs:
             Write-Host "embedded-signed sample: $signedExe $((Get-AuthenticodeSignature $signedExe).Status)"
             Tampered $signedExe "$m4\dotnet-bad.exe"
             Tampered "$env:SystemRoot\System32\drivers\null.sys" "$m4\srvci.sys"
-            foreach ($n in "svchost", "scvhost", "invoice.pdf", "AnyDesk", "dotnet-bad") {
+            # M6: small header-only PE files for the two PE rules no Windows file triggers (never run).
+            python build/make-pe.py packed "$m4\srvci-packed.exe"
+            python build/make-pe.py future "$m4\srvci-future.exe"
+            foreach ($n in "svchost", "scvhost", "invoice.pdf", "AnyDesk", "dotnet-bad", "srvci-packed", "srvci-future") {
               New-ItemProperty -Path $run -Name "SrvCiM4_$n" -Value "`"$m4\$n.exe`"" -PropertyType String -Force | Out-Null
             }
             New-ItemProperty -Path $run -Name "SrvCiM4_rtlo" -Value "`"$rtlo`"" -PropertyType String -Force | Out-Null
@@ -747,6 +750,83 @@ jobs:
           $db = Join-Path $env:RUNNER_TEMP "db"
           python build/mcp-check.py $exe $db full
           if ($LASTEXITCODE -ne 0) { throw "MCP check failed ($LASTEXITCODE)" }
+
+      # M6: evaluation (task book §9). Windows' own background work is recorded first (Windows 原生行为), then the
+      # whole run is exported as a fixture, scored offline against the harmless-simulation scenario (recall per
+      # rule, false positives on the clean runner), replayed through the MCP server, and timed per question.
+      - name: M6 evaluation
+        shell: pwsh
+        run: |
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $db = Join-Path $env:RUNNER_TEMP "db"
+          $out = Join-Path $env:RUNNER_TEMP "m6"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $runStart = (Get-Date).ToUniversalTime().AddHours(-1)   # covers every earlier step of this job
+
+          $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5299" -NoNewWindow -PassThru
+          try {
+            $token = (Get-Content (Join-Path $db "web-token.txt") -Raw).Trim()
+            $h = @{ "X-Srv-Token" = $token }
+            $base = "http://127.0.0.1:5299"
+            $ok = $false
+            for ($i = 0; $i -lt 20 -and -not $ok; $i++) { try { $null = Invoke-RestMethod "$base/api/info" -Headers $h; $ok = $true } catch { Start-Sleep -Milliseconds 500 } }
+            $null = Invoke-RestMethod "$base/api/collector/start" -Method Post -Headers $h
+            Start-Sleep -Seconds 6
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $scan = Start-Job { Start-MpScan -ScanType QuickScan }
+            if (Wait-Job $scan -Timeout 240) { Write-Host "Defender quick scan: $($scan.State) in $([int]$sw.Elapsed.TotalSeconds) s" } else { Write-Host "::notice::Defender quick scan still running after 240 s"; Stop-Job $scan }
+            Receive-Job $scan -ErrorAction SilentlyContinue | Out-Null
+            if (Get-Command UsoClient.exe -ErrorAction SilentlyContinue) { UsoClient.exe StartScan; Write-Host "Windows Update scan requested" }
+            try { Get-DeliveryOptimizationStatus | Select-Object -First 3 | Format-Table -AutoSize | Out-String | Write-Host } catch { }
+            Write-Host "search indexer: $((Get-Service WSearch -ErrorAction SilentlyContinue).Status)"
+            Start-Sleep -Seconds 30
+            $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
+            $null = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+          Start-Sleep -Seconds 2
+
+          $fixture = Join-Path $out "ci-fixture"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & $exe fixture export --data-dir $db --out $fixture --from $runStart.ToString("yyyy-MM-ddTHH:mm:ssZ") --scenario ci-harmless | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "fixture export failed ($LASTEXITCODE)" }
+          Write-Host ("export took {0:N1} s; fixture size {1:N0} KB" -f $sw.Elapsed.TotalSeconds, ((Get-ChildItem $fixture -Recurse -File | Measure-Object Length -Sum).Sum / 1KB))
+          if (Test-Path (Join-Path $fixture "web-token.txt")) { throw "the page token must not be exported" }
+          & $exe fixture info $fixture | Out-Host
+
+          $scenario = "eval/scenarios/ci-harmless.json"
+          & $exe eval --data-dir $db --scenario $scenario --json (Join-Path $out "eval-live.json")
+          if ($LASTEXITCODE -ne 0) { throw "live eval failed ($LASTEXITCODE)" }
+          & $exe eval --fixture $fixture --scenario $scenario --json (Join-Path $out "eval.json") --md (Join-Path $out "eval.md") --fail-on-miss --max-background-high 0
+          if ($LASTEXITCODE -ne 0) { throw "evaluation on the fixture failed ($LASTEXITCODE): an expected rule was missed or the clean runner has a high item" }
+          Get-Content (Join-Path $out "eval.md") -Encoding utf8 | Write-Host
+
+          # The fixture must score exactly like the data folder it came from.
+          $live = (Get-Content (Join-Path $out "eval-live.json") -Raw -Encoding utf8 | ConvertFrom-Json).items | ForEach-Object { "$($_.id)=$($_.score)" } | Sort-Object
+          $replay = (Get-Content (Join-Path $out "eval.json") -Raw -Encoding utf8 | ConvertFrom-Json).items | ForEach-Object { "$($_.id)=$($_.score)" } | Sort-Object
+          $diff = Compare-Object @($live) @($replay)
+          if ($diff) { $diff | Format-Table -AutoSize | Out-String | Write-Host; throw "the replayed fixture scores differently from the live data folder" }
+          Write-Host "fixture replay matches the live data folder: $(@($live).Count) scored items"
+
+          python build/mcp-check.py $exe $fixture fixture
+          if ($LASTEXITCODE -ne 0) { throw "MCP check on the fixture failed ($LASTEXITCODE)" }
+          python build/eval-chains.py $exe $fixture (Join-Path $out "chains.json")
+          if ($LASTEXITCODE -ne 0) { throw "tool chains failed ($LASTEXITCODE)" }
+          python eval/agent/citations.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "citation checker self-test failed" }
+          & $exe capacity --data-dir $db --md (Join-Path $out "capacity.md") --json (Join-Path $out "capacity.json") | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "capacity report failed ($LASTEXITCODE)" }
+          Compress-Archive -Path "$fixture\*" -DestinationPath (Join-Path $out "ci-fixture.zip")
+          Remove-Item $fixture -Recurse -Force
+
+      - name: Upload M6 evaluation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m6-eval
+          path: ${{ runner.temp }}/m6
+          if-no-files-found: ignore
 
       # What a user downloads from a release: one exe, nothing next to it.
       - name: Single-file exe
