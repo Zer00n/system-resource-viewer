@@ -160,14 +160,7 @@ public sealed partial class SrvTools
 
         var cluster = path is null ? null : Clusters().Apps.FirstOrDefault(c => c.Programs.Contains(path, StringComparer.OrdinalIgnoreCase));
         var motw = path is null ? null : ctx.Motw(path);
-        long? size = null;
-        try
-        {
-            size = path is not null && File.Exists(path) ? new FileInfo(path).Length : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
+        long? size = path is null ? null : ctx.Stat(path)?.Size;
 
         return Json(new
         {
@@ -302,15 +295,10 @@ public sealed partial class SrvTools
             .Take(50).ToList();
         var cluster = Clusters().Apps.FirstOrDefault(c => c.Programs.Contains(path, StringComparer.OrdinalIgnoreCase));
         var motw = ctx.Motw(path);
-        object? disk = null;
-        try
-        {
-            var info = new FileInfo(path);
-            disk = info.Exists ? new { exists = true, size = info.Length, created = (string?)T(info.CreationTimeUtc), modified = (string?)T(info.LastWriteTimeUtc) } : new { exists = false, size = 0L, created = (string?)null, modified = (string?)null };
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-        }
+        var stat = ctx.Stat(path);
+        object disk = stat is not null
+            ? new { exists = true, size = stat.Size, created = (string?)T(stat.CreatedUtc), modified = (string?)T(stat.ModifiedUtc) }
+            : new { exists = false, size = 0L, created = (string?)null, modified = (string?)null };
 
         var last = facts.LastOrDefault();
         return Json(new

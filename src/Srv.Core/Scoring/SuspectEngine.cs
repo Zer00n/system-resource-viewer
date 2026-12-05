@@ -35,8 +35,11 @@ public static partial class SuspectEngine
     // Real Windows names one letter away from another real name.
     private static readonly HashSet<string> RealNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "service", "taskhost", "taskhostex", "explore", "rundll", "conhost2",
+        "service", "taskhost", "taskhostex", "explore", "rundll", "conhost2", "wininet",
     };
+
+    // Microsoft signs .NET binaries (MSBuild, VBCSCompiler, dotnet) with a certificate whose subject CN is ".NET".
+    private static readonly HashSet<string> MicrosoftSignerNames = new(StringComparer.OrdinalIgnoreCase) { ".NET" };
 
     private static readonly HashSet<string> SystemTools = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -199,7 +202,8 @@ public static partial class SuspectEngine
             {
                 var signed = sig == "valid";
                 var signerOk = signed && f.Signer is { } s
-                    && (s.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) || vendor.Signers.Any(w => s.Contains(w, StringComparison.OrdinalIgnoreCase)));
+                    && (s.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) || MicrosoftSignerNames.Contains(s.Trim())
+                        || vendor.Signers.Any(w => s.Contains(w, StringComparison.OrdinalIgnoreCase)));
                 if (!signerOk && sig is not "expired")
                 {
                     b.Hit(R.SigVendorClaimUnsigned, R.Weight(R.SigVendorClaimUnsigned),

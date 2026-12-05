@@ -26,7 +26,8 @@ public sealed class SuspectService(
     string? systemRoot = null,
     Func<string, bool>? fileExists = null,
     Func<DateTime>? clock = null,
-    Srv.Storage.Events.EventReader? events = null)
+    Srv.Storage.Events.EventReader? events = null,
+    Func<string, Srv.Storage.Fixtures.FileStat?>? fileStat = null)
 {
     /// <summary>How far back processes, network and DLL loads are looked at.</summary>
     public static readonly TimeSpan ActivityWindow = TimeSpan.FromDays(3);
@@ -249,7 +250,7 @@ public sealed class SuspectService(
         }
 
         return new FileEvidence(path, true, sig, signer, d?.Thumbprint, d?.SignedUtc, d?.Sha256, company, product, description,
-            d?.OriginalName ?? pe?.Version?.OriginalFilename, modified, pe);
+            d?.OriginalName ?? pe?.Version?.OriginalFilename, modified == DateTime.MinValue ? null : modified, pe);
     }
 
     private FileEvidence Remember(string path, (long Size, DateTime Modified) st, FileEvidence e)
@@ -267,6 +268,13 @@ public sealed class SuspectService(
     {
         try
         {
+            // The MCP server and fixtures pass how they see files; size and time feed the cache and the
+            // compile-time rule, so they must be the real ones, not placeholders.
+            if (fileStat is not null)
+            {
+                return fileStat(path) is { } st ? (st.Size, st.ModifiedUtc) : null;
+            }
+
             if (fileExists is not null)
             {
                 return fileExists(path) ? (0, DateTime.MinValue) : null;

@@ -1,0 +1,11 @@
+{
+  "note": "The four typical questions of task book §10 (M5 acceptance) plus two common ones. expected_tools is the order agent/ANALYSIS_GUIDE.md recommends; the agent may take another path. Used by build/eval-chains.py (fixed tool chains, no model) and eval/agent/run-agent-eval.py (Claude Code over MCP).",
+  "questions": [
+    { "id": "boot", "question": "这台电脑最近一次开机后，自动运行了哪些东西？哪些是最近才出现的？", "expected_tools": ["get_sessions", "boot_report", "list_persistence", "file_provenance", "get_app"] },
+    { "id": "window", "question": "在这份记录覆盖的时间段里，这台电脑上发生了什么？挑最值得注意的几件说。", "expected_tools": ["timeline", "changes_since", "process_lineage", "process_activity"] },
+    { "id": "installer", "question": "启动项里那个放在 green 目录下的 srvci-green.exe 是谁装的、从哪来的？", "expected_tools": ["list_apps", "get_app", "file_provenance"] },
+    { "id": "suspect", "question": "可疑项里分数最高的那一项怎么看？", "expected_tools": ["list_suspects", "get_evidence_pack", "process_lineage", "file_provenance"] },
+    { "id": "network", "question": "这段时间后台有哪些程序在联网？有没有定时联系同一个地址的？", "expected_tools": ["network_summary", "process_activity"] },
+    { "id": "hotspot", "question": "这段时间哪些程序最占 CPU 和硬盘？", "expected_tools": ["resource_hotspots"] }
+  ]
+}

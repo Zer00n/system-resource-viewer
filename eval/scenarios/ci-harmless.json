@@ -1,0 +1,26 @@
+{
+  "name": "ci-harmless",
+  "description": "The CI harmless simulation (task book §9.2 无害模拟) on a GitHub windows-latest runner: tampered copies of Windows files under odd names and places, persistence points that use them (Run keys, services, a driver, a task with its SD removed, IFEO, SilentProcessExit, WMI, Defender exclusion), and activity seen by the collector (a fake WINWORD starting cmd, a fake svchost, encoded PowerShell, an unsigned version.dll side-load, a random-looking domain, a direct-IP and a periodic connection from pwsh). Everything else on the runner, including Windows' own activity during the run (Defender scan, update scan), is the clean background. Nothing planted is ever run except the harmless command lines listed in ci.yml.",
+  "planted": "SrvCi|srvci|WINWORD|\\\\pwsh\\.exe|\\\\powershell\\.exe",
+  "expect": [
+    { "match": "*SrvCi M4\\svchost.exe*", "rules": ["MASQ_SYSPROC_PATH", "SIG_VENDOR_CLAIM_UNSIGNED", "LOC_PERSIST_USER_WRITABLE", "LOC_SERVICE_USER_WRITABLE", "PATH_UNQUOTED_SERVICE", "SVC_NEW", "PERSIST_HIDDEN_TASK"], "min_level": "high" },
+    { "match": "*SrvCi M4\\scvhost.exe*", "rules": ["MASQ_NAME_LOOKALIKE"] },
+    { "match": "*SrvCi M4\\invoice.pdf.exe*", "rules": ["MASQ_DOUBLE_EXT"] },
+    { "match": "*SrvCi M4\\srvci‮*", "rules": ["MASQ_RTLO"] },
+    { "match": "*SrvCi M4\\dotnet-bad.exe*", "rules": ["SIG_INVALID"] },
+    { "match": "*SrvCi M4\\srvci.sys*", "rules": ["DRV_UNSIGNED"] },
+    { "match": "*SrvCi M4\\AnyDesk.exe*", "rules": ["RMM_TOOL"] },
+    { "match": "*SrvCi M4\\srvci-packed.exe*", "rules": ["PE_PACKED"] },
+    { "match": "*SrvCi M4\\srvci-future.exe*", "rules": ["PE_TIMESTAMP_ANOMALY"] },
+    { "match": "*green\\srvci-green.exe*", "rules": ["PE_ORIGNAME_MISMATCH", "PERSIST_WMI_SUBSCRIPTION"] },
+    { "match": "*SrvCiM4_blob*", "rules": ["PERSIST_REG_SCRIPT_BLOB"] },
+    { "match": "*System32\\notepad.exe*", "rules": ["PERSIST_IFEO_DEBUGGER"] },
+    { "match": "*SrvCiGone*", "rules": ["ORPHAN_PERSISTENCE"] },
+    { "match": "*WINWORD.EXE → cmd.exe*", "rules": ["PROC_OFFICE_SPAWN_SHELL"] },
+    { "match": "*srvci-m43\\svchost.exe*", "rules": ["MASQ_SYSPROC_PARENT"] },
+    { "match": "*powershell.exe*", "rules": ["CMD_SUSPICIOUS"] },
+    { "match": "*srvci-m43\\version.dll*", "rules": ["SIDELOAD_UNSIGNED_SYSDLL"] },
+    { "match": "*\\pwsh.exe*", "rules": ["NET_DGA_LIKE", "NET_DIRECT_IP", "NET_BEACON"] },
+    { "match": "*SrvCiExcluded*", "rules": ["PERSIST_DEFENDER_EXCLUSION"], "optional": true, "note": "only when the runner's Defender accepts the exclusion" }
+  ]
+}

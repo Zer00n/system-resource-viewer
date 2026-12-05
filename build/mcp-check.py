@@ -1,10 +1,11 @@
 """Drives `srv-collector mcp` over stdio like an agent would, for CI (M5).
 
-usage: python mcp-check.py <srv-collector.exe> <data-dir> [full|recent]
+usage: python mcp-check.py <srv-collector.exe> <data-dir> [full|recent|fixture]
 
 full:   lists the tools, calls every one on the data folder, checks that none fails (except the
         expected refusals), that no answer holds more than 200 rows, and that no database changed.
 recent: only get_recent_metrics, which must reach the running service's ring buffer.
+fixture: like full, on a fixture folder replayed with `mcp --fixture` (M6).
 """
 import datetime
 import glob
@@ -38,7 +39,8 @@ def max_rows(v):
 
 class Client:
     def __init__(self):
-        self.p = subprocess.Popen([EXE, "mcp", "--data-dir", DATA], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None)
+        source = ["--fixture", DATA] if MODE == "fixture" else ["--data-dir", DATA]
+        self.p = subprocess.Popen([EXE, "mcp"] + source, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None)
         self.id = 0
 
     def send(self, msg):
