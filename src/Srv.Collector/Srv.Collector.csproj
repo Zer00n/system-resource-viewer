@@ -5,11 +5,15 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>srv-collector</AssemblyName>
+    <AssemblyName>SystemResourceViewer</AssemblyName>
+    <!-- FileDescription: what Task Manager shows in its process list. -->
+    <AssemblyTitle>System Resource Viewer</AssemblyTitle>
     <RootNamespace>Srv.Collector</RootNamespace>
     <!-- Allows building on non-Windows machines (CI, Linux dev boxes). The program itself only runs on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Drawn by build/brand-assets.py, like the tray icons below. -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Tray icon and its notifications (balloon tips are shown as Windows notifications). -->
     <UseWindowsForms>true</UseWindowsForms>
@@ -20,6 +24,11 @@
     <!-- Keep System.Threading.Timer etc. unambiguous: WinForms types are imported where used. -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- One tray icon per state (see TrayNotifier), loaded by name. -->
+    <EmbeddedResource Include="Assets\tray-*.ico" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

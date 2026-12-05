@@ -28,6 +28,9 @@ internal static partial class WindowsServiceManager
     private const string ServiceKey = $@"SYSTEM\CurrentControlSet\Services\{ServiceName}";
     private const string UserValue = "RegisteredUser";
 
+    /// <summary>The program's file name as built (AssemblyName) and as installed.</summary>
+    public const string ExeName = "SystemResourceViewer.exe";
+
     public static string InstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SystemResourceViewer");
 
     /// <summary>Installed, running, and the program and data folder it was registered with.</summary>
@@ -52,7 +55,7 @@ internal static partial class WindowsServiceManager
         return key?.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
     }
 
-    /// <summary>"\"C:\…\srv-collector.exe\" service --data-dir \"D:\…\"" → (exe, data folder).</summary>
+    /// <summary>"\"C:\…\SystemResourceViewer.exe\" service --data-dir \"D:\…\"" → (exe, data folder).</summary>
     internal static (string? Program, string? DataDir) ParseImagePath(string? imagePath)
     {
         if (string.IsNullOrWhiteSpace(imagePath))
@@ -234,7 +237,7 @@ internal static partial class WindowsServiceManager
         var sourceDir = AppContext.BaseDirectory;
 
         // A development build is the exe plus DLLs next to it; the release is one self-contained file.
-        var singleFile = !File.Exists(Path.Combine(sourceDir, "srv-collector.dll"));
+        var singleFile = !File.Exists(Path.Combine(sourceDir, ExeName[..^4] + ".dll"));
         if (RunningFromInstallDir())
         {
             return source;
@@ -242,7 +245,11 @@ internal static partial class WindowsServiceManager
 
         if (singleFile)
         {
-            File.Copy(source, Path.Combine(target, Path.GetFileName(source)), overwrite: true);
+            // The download carries its version in the name; the installed copy gets the plain name so the
+            // path the MCP configs point at stays the same across upgrades.
+            var exe = Path.Combine(target, ExeName);
+            File.Copy(source, exe, overwrite: true);
+            return exe;
         }
         else
         {

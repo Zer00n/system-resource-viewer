@@ -812,6 +812,7 @@ internal sealed class HtmlWriter : DocWriter
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="color-scheme" content="light dark">
         <title>{{E(title)}}</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 256 256%22%3E%3Cdefs%3E%3ClinearGradient id=%22srv-logo-bg%22 x1=%220%22 y1=%220%22 x2=%220%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%232a2f5c%22/%3E%3Cstop offset=%221%22 stop-color=%22%23141733%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%22256%22 height=%22256%22 rx=%2256%22 fill=%22url(%23srv-logo-bg)%22/%3E%3Ccircle cx=%22128%22 cy=%22128%22 r=%2284%22 fill=%22none%22 stroke=%22%23f3e7c4%22 stroke-width=%2226%22/%3E%3Cpolyline points=%2220,136 84,136 110,80 146,184 172,136 236,136%22 fill=%22none%22 stroke=%22%23338ced%22 stroke-width=%2226%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E">
         <script>
         (function () {
           var p = 'system';
@@ -849,8 +850,8 @@ internal sealed class HtmlWriter : DocWriter
         body { margin:0; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
         .wrap { max-width:1080px; margin:0 auto; padding:24px 24px 40px; }
         header { display:flex; align-items:flex-start; gap:14px; margin-bottom:18px; }
-        .logo { flex:none; display:grid; place-items:center; width:36px; height:36px; border-radius:9px; background:var(--accent); }
-        .logo svg { width:20px; height:20px; fill:none; stroke:#fff; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+        .logo { flex:none; display:block; width:36px; height:36px; }
+        .logo svg { display:block; width:100%; height:100%; }
         .head { flex:1; min-width:0; }
         h1 { font-size:20px; font-weight:600; margin:2px 0 4px; line-height:1.35; }
         .meta { color:var(--muted); font-size:12.5px; margin:0; }
@@ -906,7 +907,7 @@ internal sealed class HtmlWriter : DocWriter
         <body>
         <div class="wrap">
         <header>
-        <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 256 256"><defs><linearGradient id="srv-logo-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f5c"/><stop offset="1" stop-color="#141733"/></linearGradient></defs><rect width="256" height="256" rx="56" fill="url(#srv-logo-bg)"/><circle cx="128" cy="128" r="84" fill="none" stroke="#f3e7c4" stroke-width="26"/><polyline points="20,136 84,136 110,80 146,184 172,136 236,136" fill="none" stroke="#338ced" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <div class="head"><h1>{{E(title)}}</h1>{{_meta}}</div>
         <div class="theme" role="group" aria-label="主题"><button data-pref="system" onclick="srvApplyTheme('system')">跟随系统</button><button data-pref="light" onclick="srvApplyTheme('light')">浅色</button><button data-pref="dark" onclick="srvApplyTheme('dark')">深色</button></div>
         </header>

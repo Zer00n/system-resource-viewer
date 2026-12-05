@@ -3,7 +3,7 @@ using Srv.Mcp;
 using Srv.Mcp.Eval;
 using Srv.Storage.Fixtures;
 
-// srv-eval: the replay half of M6 on any OS (the export needs Windows: srv-collector fixture export).
+// srv-eval: the replay half of M6 on any OS (the export needs Windows: SystemResourceViewer fixture export).
 //   srv-eval mcp --fixture <path> [--no-redact] [--hide-user]
 //   srv-eval eval --fixture <path> [--scenario s.json] [--weights w.json] [--json o] [--md o]
 //   srv-eval fixture info <path>

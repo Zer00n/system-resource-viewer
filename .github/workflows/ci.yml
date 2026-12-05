@@ -28,7 +28,7 @@ jobs:
       - name: Smoke run
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $tmp = $env:RUNNER_TEMP
           $ready = Join-Path $tmp "writer.ready"
           $go = Join-Path $tmp "writer.go"
@@ -113,7 +113,7 @@ jobs:
       - name: Away report
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           & $exe report --data-dir $db --hours 1 --away-minutes 1
           if ($LASTEXITCODE -ne 0) { throw "report (text) failed with $LASTEXITCODE" }
@@ -130,7 +130,7 @@ jobs:
         run: |
           # M4-1: WinVerifyTrust plus catalogs. A System32 file we call anything but valid must also fail
           # Get-AuthenticodeSignature, otherwise it is a false positive.
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $dirs = @("$env:SystemRoot\System32", "$env:SystemRoot\System32\drivers")
           $sw = [Diagnostics.Stopwatch]::StartNew()
           $rows = @(& $exe sigcheck --json @dirs | Out-String | ConvertFrom-Json)
@@ -157,7 +157,7 @@ jobs:
       - name: Web UI
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5299" -NoNewWindow -PassThru
           try {
@@ -247,8 +247,8 @@ jobs:
             $signed = @($list.programs | Where-Object signature -eq "valid")
             if ($signed.Count -lt 1) { throw "no program has a valid signature" }
             if (-not $signed[0].detail.thumbprint -or -not $signed[0].detail.sha256) { throw "signed program without thumbprint or hash: $($signed[0] | ConvertTo-Json -Compress -Depth 3)" }
-            $own = @($list.programs | Where-Object { $_.path -like "*srv-collector.exe" })
-            if ($own.Count -eq 1 -and $own[0].signature -ne "unsigned") { throw "srv-collector.exe should be unsigned, got $($own[0].signature)" }
+            $own = @($list.programs | Where-Object { $_.path -like "*SystemResourceViewer.exe" })
+            if ($own.Count -eq 1 -and $own[0].signature -ne "unsigned") { throw "SystemResourceViewer.exe should be unsigned, got $($own[0].signature)" }
             $mark = Invoke-RestMethod "$base/api/programs/mark" -Method Put -ContentType "application/json" -Headers $h -Body (@{ path = $signed[0].path; mark = "known" } | ConvertTo-Json)
             if ($mark.mark -ne "known") { throw "mark not saved" }
 
@@ -277,7 +277,7 @@ jobs:
       - name: Session boundaries
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           $filter = @(
             @{ LogName = "System"; ProviderName = "Microsoft-Windows-Kernel-General"; Id = 12, 13 },
@@ -333,7 +333,7 @@ jobs:
       - name: Process, network, DNS and watcher events
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "procdb"
           # A fresh runner account has no Run key yet; the watcher arms the keys that exist when it starts.
           New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Force | Out-Null
@@ -413,7 +413,7 @@ jobs:
       - name: Sysmon one-click enable, network view, system changes
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           $proc = Start-Process $exe -ArgumentList "--no-browser","--data-dir",$db,"--port","5298" -NoNewWindow -PassThru
           try {
@@ -746,7 +746,7 @@ jobs:
       - name: MCP server
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           python build/mcp-check.py $exe $db full
           if ($LASTEXITCODE -ne 0) { throw "MCP check failed ($LASTEXITCODE)" }
@@ -757,7 +757,7 @@ jobs:
       - name: M6 evaluation
         shell: pwsh
         run: |
-          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/srv-collector.exe"
+          $exe = "src/Srv.Collector/bin/Release/net10.0-windows/SystemResourceViewer.exe"
           $db = Join-Path $env:RUNNER_TEMP "db"
           $out = Join-Path $env:RUNNER_TEMP "m6"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
@@ -839,7 +839,7 @@ jobs:
         run: |
           dotnet publish src/Srv.Collector -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:Version=0.0.1-ci -o publish
           if ($LASTEXITCODE -ne 0) { throw "publish failed" }
-          ./build/smoke-exe.ps1 -Exe publish/srv-collector.exe -Version "0.0.1-ci"
+          ./build/smoke-exe.ps1 -Exe publish/SystemResourceViewer.exe -Version "0.0.1-ci"
 
       # Service mode with the single-file exe: install for a standard user, collect as LocalSystem, the
       # page talks to the service over the pipe, other programs are refused on the pipe, the registered
@@ -848,7 +848,7 @@ jobs:
       - name: Service mode
         shell: pwsh
         run: |
-          $exe = (Resolve-Path publish/srv-collector.exe).Path
+          $exe = (Resolve-Path publish/SystemResourceViewer.exe).Path
           $data = Join-Path $env:RUNNER_TEMP "svc-data"
           $installDir = Join-Path $env:ProgramFiles "SystemResourceViewer"
 
@@ -938,7 +938,7 @@ jobs:
             $answer = [Text.Encoding]::UTF8.GetString((Read-Exactly $pipe $len)) | ConvertFrom-Json
             $pipe.Dispose()
             Write-Host "pipe answer to PowerShell: $($answer | ConvertTo-Json -Compress)"
-            if ($answer.ok -or $answer.error -notmatch "不是同一个版本") { throw "the pipe served a program other than srv-collector" }
+            if ($answer.ok -or $answer.error -notmatch "不是同一个版本") { throw "the pipe served a program other than SystemResourceViewer" }
 
             # The registered user reads the live (WAL) database with a read-only connection, but cannot
             # change it or add files next to it; their own subfolder stays writable.
@@ -947,7 +947,7 @@ jobs:
           # The single-file exe unpacks its native parts under TEMP; the inherited TEMP is the runner's.
           New-Item -ItemType Directory -Force '$public\tmp' | Out-Null
           `$env:TEMP = '$public\tmp'; `$env:TMP = '$public\tmp'
-          `$out = & '$installDir\srv-collector.exe' report --data-dir '$data' --hours 1 --away-minutes 1 --json 2>&1 | Out-String
+          `$out = & '$installDir\SystemResourceViewer.exe' report --data-dir '$data' --hours 1 --away-minutes 1 --json 2>&1 | Out-String
           `$r.reportExit = `$LASTEXITCODE
           `$r.reportHead = `$out.Substring(0, [Math]::Min(300, `$out.Length))
           try { [IO.File]::Open('$($db.FullName)', 'Open', 'ReadWrite', 'ReadWrite').Dispose(); `$r.dbWritable = `$true } catch { `$r.dbWritable = `$false }

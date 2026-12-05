@@ -16,7 +16,7 @@ public sealed class FixtureEvalTests : IDisposable
 {
     private const string Evil = @"C:\Users\Public\evil.exe";
     private const string SvcExe = @"C:\Program Files\Acme\acmesvc.exe";
-    private const string Self = @"C:\Program Files\SystemResourceViewer\srv-collector.exe";
+    private const string Self = @"C:\Program Files\SystemResourceViewer\SystemResourceViewer.exe";
     private const string OldSecret = "old-command --token outside-the-window";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "srv-fix-" + Guid.NewGuid().ToString("N"));
     private readonly string _dir;

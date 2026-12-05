@@ -67,7 +67,7 @@ public sealed record AlertSettings
         : null;
 }
 
-/// <summary>What the MCP server (srv-collector mcp) hides from the agent (task book §8.1).</summary>
+/// <summary>What the MCP server (SystemResourceViewer mcp) hides from the agent (task book §8.1).</summary>
 public sealed record McpSettings
 {
     /// <summary>Mask passwords, tokens and Authorization headers in command lines and other text.</summary>

@@ -58,10 +58,10 @@ internal sealed record Options
     }
 
     public const string Usage = """
-        srv-collector collect - collect in this console (run from an elevated terminal).
-        Without "collect", srv-collector opens the page instead; see srv-collector --help.
+        SystemResourceViewer collect - collect in this console (run from an elevated terminal).
+        Without "collect", SystemResourceViewer opens the page instead; see SystemResourceViewer --help.
 
-        Usage: srv-collector collect [options]
+        Usage: SystemResourceViewer collect [options]
 
           --interval <sec>        Window length in seconds (default 10)
           --top <n>               Processes shown per window (default 5)

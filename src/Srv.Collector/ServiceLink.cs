@@ -259,7 +259,7 @@ internal sealed class ServiceLink(ICollectorControl local, string dataDir) : ICo
             }
 
             await p.WaitForExitAsync(ct);
-            return p.ExitCode == 0 ? null : $"失败（代码 {p.ExitCode}），详情见数据目录里的 service.log 或以管理员身份运行“srv-collector service {args[1]}”查看。";
+            return p.ExitCode == 0 ? null : $"失败（代码 {p.ExitCode}），详情见数据目录里的 service.log 或以管理员身份运行“SystemResourceViewer service {args[1]}”查看。";
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223)
         {

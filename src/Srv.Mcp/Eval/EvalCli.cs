@@ -6,19 +6,19 @@ using Srv.Storage.Fixtures;
 namespace Srv.Mcp.Eval;
 
 /// <summary>
-/// The M6 command lines, shared by <c>srv-collector</c> and the cross-platform eval host:
+/// The M6 command lines, shared by <c>SystemResourceViewer</c> and the cross-platform eval host:
 /// <c>fixture export|info</c>, <c>eval</c> and <c>capacity</c>.
 /// </summary>
 public static class EvalCli
 {
     public const string FixtureUsage = """
         Usage:
-          srv-collector fixture export --out <folder|file.zip> [--data-dir <path>] [--from <time>] [--to <time>] [--hours <n>] [--scenario <label>]
-          srv-collector fixture info <folder|file.zip>
+          SystemResourceViewer fixture export --out <folder|file.zip> [--data-dir <path>] [--from <time>] [--to <time>] [--hours <n>] [--scenario <label>]
+          SystemResourceViewer fixture info <folder|file.zip>
 
         export  Copies a time window of the data folder into a fixture: the databases trimmed to the window,
                 plus fixture.db with the facts of every file the scoring and the evidence packs looked at,
-                so the fixture can be replayed on another PC (srv-collector mcp --fixture, srv-collector eval).
+                so the fixture can be replayed on another PC (SystemResourceViewer mcp --fixture, SystemResourceViewer eval).
                 Times are ISO 8601 with a time zone; default window: the last 24 hours (--hours to change).
                 Settings, the page token and the model key are not copied. Command lines and paths are copied
                 as recorded: look before you share a fixture.
@@ -26,7 +26,7 @@ public static class EvalCli
         """;
 
     public const string EvalUsage = """
-        Usage: srv-collector eval (--fixture <folder|zip> | --data-dir <path>) [--scenario <file.json>] [--weights <file.json>]
+        Usage: SystemResourceViewer eval (--fixture <folder|zip> | --data-dir <path>) [--scenario <file.json>] [--weights <file.json>]
                                   [--json <out.json>] [--md <out.md>] [--fail-on-miss] [--max-background-high <n>]
 
         Scores the data the way list_suspects does and checks a scenario (eval/scenarios/*.json): which expected
@@ -36,7 +36,7 @@ public static class EvalCli
         """;
 
     public const string CapacityUsage = """
-        Usage: srv-collector capacity [--data-dir <path>] [--json <out.json>] [--md <out.md>]
+        Usage: SystemResourceViewer capacity [--data-dir <path>] [--json <out.json>] [--md <out.md>]
 
         Data volume per day and the collector's own CPU, memory and dropped ETW events, against the targets
         (≤ 50 MB a day, CPU < 1 %, memory < 200 MB). Run it after 3 days of collection.

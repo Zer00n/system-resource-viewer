@@ -5,12 +5,12 @@ using Srv.Engine;
 namespace Srv.Collector;
 
 /// <summary>
-/// <c>srv-collector sigcheck [--json] &lt;file|folder&gt;...</c>: the native signature check on files, or on the
+/// <c>SystemResourceViewer sigcheck [--json] &lt;file|folder&gt;...</c>: the native signature check on files, or on the
 /// .exe/.dll/.sys files directly in a folder. A diagnostic and a CI check (no files are changed).
 /// </summary>
 internal static class SigCheckCommand
 {
-    public const string Usage = "usage: srv-collector sigcheck [--json] <file|folder>...";
+    public const string Usage = "usage: SystemResourceViewer sigcheck [--json] <file|folder>...";
 
     private static readonly string[] Extensions = [".exe", ".dll", ".sys"];
 

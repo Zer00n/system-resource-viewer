@@ -13,7 +13,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="srv-collector" />
+    <InternalsVisibleTo Include="SystemResourceViewer" />
   </ItemGroup>
 
   <ItemGroup>

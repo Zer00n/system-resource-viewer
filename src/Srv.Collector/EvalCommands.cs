@@ -25,7 +25,7 @@ internal static class EvalCommands
         OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.Windows) : @"C:\Windows";
 
     public static Task<int> FixtureAsync(string[] args) =>
-        EvalCli.FixtureAsync(args, DefaultDataDir(), Live, SystemRoot, "srv-collector " + Version, CancellationToken.None);
+        EvalCli.FixtureAsync(args, DefaultDataDir(), Live, SystemRoot, "SystemResourceViewer " + Version, CancellationToken.None);
 
     public static Task<int> EvalAsync(string[] args) =>
         EvalCli.EvalAsync(args, dir => new McpContext(dir, inspector: OperatingSystem.IsWindows() ? new WindowsProgramInspector() : null), CancellationToken.None);
