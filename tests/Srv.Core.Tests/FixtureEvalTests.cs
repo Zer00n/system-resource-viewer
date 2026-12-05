@@ -239,6 +239,20 @@ public sealed class FixtureEvalTests : IDisposable
     }
 
     [Fact]
+    public async Task An_unknown_file_time_is_not_a_compile_time_conflict()
+    {
+        // M5 scored with a placeholder modified time (0001-01-01) when only existence was known, so every
+        // program with a compile time looked compiled "after its file time" (found by the M6 CI run).
+        await Seed();
+        var old = EvilPe with { CompileTimeUtc = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var ctx = new McpContext(_dir, new Redactor(), TimeZoneInfo.Utc, () => To, @"C:\Windows", _ => true, null, _ => null, _ => old, new FakeInspector());
+        var report = await ctx.Suspects.RunAsync(CancellationToken.None);
+        var evil = report.Suspects.Single(x => x.Path == Evil);
+        Assert.DoesNotContain(evil.Hits, h => h.Rule == SuspectRules.PeTimestampAnomaly);
+        Assert.Contains(evil.Hits, h => h.Rule == SuspectRules.PePacked);
+    }
+
+    [Fact]
     public void Scenario_files_name_real_rules()
     {
         var dir = AppContext.BaseDirectory;

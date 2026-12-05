@@ -42,7 +42,11 @@ public sealed class McpContext
         Sessions = new SessionStore(dataDir);
         Events = new EventReader(dataDir);
         Reports = new AwayReportBuilder(dataDir);
-        Suspects = new SuspectService(Inventory, Programs, inspector, PeReader, SystemRoot, FileExists, Clock, Events);
+        // Scoring sees files the way this context does: the given stat, else the disk for files that exist.
+        var exists = FileExists;
+        Func<string, FileStat?>? scoringStat = stat
+            ?? (exists is null ? null : p => exists(p) ? DiskStat(p) ?? new FileStat(0, DateTime.MinValue, DateTime.MinValue) : null);
+        Suspects = new SuspectService(Inventory, Programs, inspector, PeReader, SystemRoot, FileExists, Clock, Events, scoringStat);
     }
 
     public string DataDir { get; }
