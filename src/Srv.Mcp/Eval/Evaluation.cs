@@ -37,7 +37,8 @@ public sealed record ExpectationResult(
     string? Note);
 
 /// <summary>Per rule: how often it was expected and hit on planted items, and how often it fired on the background.</summary>
-public sealed record RuleStats(string Rule, int Weight, int Expected, int Hit, double? Recall, int BackgroundItems, int BackgroundAtSuspect);
+/// <param name="Examples">A few background items the rule fired on, with the evidence it used, to see why.</param>
+public sealed record RuleStats(string Rule, int Weight, int Expected, int Hit, double? Recall, int BackgroundItems, int BackgroundAtSuspect, IReadOnlyList<string> Examples);
 
 public sealed record LevelCounts(int Hint, int Suspect, int High);
 
@@ -121,8 +122,11 @@ public static class Evaluator
         {
             var (n, h) = expected.GetValueOrDefault(r.Id);
             var bg = background.Where(i => i.S.Hits.Any(x => x.Rule == r.Id)).ToList();
+            var examples = bg.OrderByDescending(i => i.Score).Take(5)
+                .Select(i => (i.S.Path ?? i.S.Name) + " — " + string.Join("; ", i.S.Hits.Where(x => x.Rule == r.Id).SelectMany(x => x.Evidence).Take(3).Select(e => e.Field + "=" + e.Value)))
+                .ToList();
             return new RuleStats(r.Id, weights?.GetValueOrDefault(r.Id, r.Weight) ?? r.Weight, n, h, n == 0 ? null : (double)h / n,
-                bg.Count, bg.Count(i => i.Score >= SuspectLevel.SuspectAt));
+                bg.Count, bg.Count(i => i.Score >= SuspectLevel.SuspectAt), examples);
         }).ToList();
 
         var expectHigh = scenario.Expect.Where(e => e.MinLevel == SuspectLevel.High).Select(e => Wildcard(e.Match)).ToList();
@@ -246,6 +250,22 @@ public static class Evaluator
         foreach (var x in r.Rules)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"| `{x.Rule}` | {x.Weight} | {x.Expected} | {x.Hit} | {(x.Recall is { } v ? v.ToString("P0", CultureInfo.InvariantCulture) : "—")} | {x.BackgroundItems} | {x.BackgroundAtSuspect} |");
+        }
+
+        var noisy = r.Rules.Where(x => x.BackgroundItems > 0).OrderByDescending(x => x.BackgroundItems).ToList();
+        if (noisy.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("背景里命中的规则和例子（看规则为什么在干净机器上触发）：");
+            sb.AppendLine();
+            foreach (var x in noisy)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"- `{x.Rule}`：{x.BackgroundItems} 个对象");
+                foreach (var e in x.Examples)
+                {
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"  - `{Cell(e)}`");
+                }
+            }
         }
 
         var bg = r.Items.Where(i => !i.Planted && i.Score >= SuspectLevel.HintAt).Take(backgroundRows).ToList();

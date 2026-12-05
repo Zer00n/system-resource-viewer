@@ -156,11 +156,14 @@ sysmon -accepteula -i .\config\sysmon-recommended.xml
 | `src/Srv.Ipc` | 本机命名管道上的请求 / 应答协议，服务和网页进程、MCP 进程之间用它通信 |
 | `src/Srv.Mcp` | 给 AI agent 的只读 MCP 工具（`srv-collector mcp`） |
 | `agent/` | agent 分析指南、Claude Code skill、Claude Code 和 Antigravity 的接入配置示例 |
+| `eval/` | 评测场景（`scenarios/*.json`）、典型问题（`questions.json`）、本机 agent 评测与证据引用核对脚本（`agent/`） |
+| `tools/Srv.EvalHost` | `srv-eval`：在 Linux / macOS 上回放夹具（MCP、评测、容量报告），开发用，不随发布 |
 | `src/Srv.Storage` | 每日 SQLite 数据库的写入，以及离开报告和图表数据的查询 |
 | `src/Srv.Web` | 本机网页：JSON 接口和页面（`wwwroot`，纯 HTML/JS，无需构建） |
 | `tests/Srv.Core.Tests` | 单元测试和网页接口测试，Linux 和 Windows 上都能跑 |
 | `config/` | 推荐的 Sysmon 配置 |
 | `build/smoke-exe.ps1` | 发布前把单文件 exe 放进空文件夹单独跑一遍的检查脚本 |
+| `build/mcp-check.py`、`build/eval-chains.py`、`build/make-pe.py` | CI 用：经 stdio 调用全部 MCP 工具；按分析指南的调用链逐题计时；生成无害模拟用的只有文件头的 PE 样本 |
 | `.github/workflows` | `ci.yml`：每个 PR 在 Windows 上编译、测试、实际采集并检查网页接口；`release.yml`：合并到 main 后发布单文件 exe |
 
 ## 数据库
@@ -338,6 +341,34 @@ claude mcp add srv -- "C:\Program Files\SystemResourceViewer\srv-collector.exe" 
 | `query_sql` | 高级查询：只允许一条 SELECT，≤ 200 行，5 秒超时 |
 
 约定：任何工具单次最多返回 200 行，更多的用 `next_cursor` 翻页；时间参数要带时区；来自系统的文字（文件名、命令行、版本信息、注册表值、域名）都放在 `_untrusted` 结尾的字段里，工具说明告诉 agent 这些是数据不是指令。默认脱敏：命令行里的密码、令牌、Authorization 头等显示为 `***`；设置文件 `settings.json` 里 `mcp.redact` 可关闭脱敏，`mcp.hideUserName` 可把 `C:\Users\<用户名>` 换成占位符，命令行参数 `--no-redact`、`--hide-user` 临时覆盖。
+
+## 评测与夹具
+
+评测结果和权重调整建议见 [docs/eval-report.md](docs/eval-report.md)。下面几个命令都只读数据库。
+
+```
+# 把一段时间导出为夹具（文件夹或 .zip）：各库按时间窗裁剪，外加打分和证据包用到的每个文件的签名、PE、下载来源
+srv-collector fixture export --from 2026-12-05T09:00:00+08:00 --to 2026-12-05T12:00:00+08:00 --out D:\srv-fixtures\morning.zip --scenario 日常上午
+srv-collector fixture info D:\srv-fixtures\morning.zip
+
+# 让 agent 在夹具上回放（“现在”就是时间窗终点），Claude Code 里：
+claude mcp add srv-fixture -- srv-collector.exe mcp --fixture D:\srv-fixtures\morning.zip
+
+# 规则召回和误报：没有 --scenario 时所有对象都算背景（干净机器）；--weights 用别的权重重新计分
+srv-collector eval --fixture D:\srv-fixtures\morning.zip --md report.md
+srv-collector eval --data-dir D:\SystemResourceViewer\data --scenario eval\scenarios\ci-harmless.json --weights my-weights.json
+
+# 连续采集 3 天后：每天数据量、自身 CPU / 内存、丢事件，对照 ≤ 50 MB / 天、CPU < 1%、内存 < 200 MB
+srv-collector capacity --md capacity.md
+```
+
+夹具不带设置文件、网页令牌和模型 Key，但命令行和路径是原样记录的，分享前先看一眼。评测时不看你的白名单，量的是规则本身。
+
+本机让 Claude Code 逐题回答并统计 token、耗时和证据引用有效率（需要已登录的 `claude` 命令和 Python）：
+
+```
+python eval\agent\run-agent-eval.py --server srv-collector.exe --fixture D:\srv-fixtures\morning.zip --out agent.json --md agent.md
+```
 
 ## AI 解读
 
