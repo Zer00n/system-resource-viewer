@@ -515,6 +515,16 @@ public class CommandLineParserTests
         Assert.False(p.Unresolved, p.Reason);
     }
 
+    [Theory]
+    [InlineData(@"regsvr32.exe /s /n /i:U shell32.dll", @"C:\Windows\System32\shell32.dll")]
+    [InlineData(@"%SystemRoot%\system32\regsvr32.exe /s /n /i:/UserInstall %SystemRoot%\system32\shell32.dll", @"C:\Windows\System32\shell32.dll")]
+    public void Regsvr32_install_text_is_not_the_target(string command, string dll)
+    {
+        var p = Parse(command);
+        Assert.Equal(dll, p.Targets.Select(t => t.Path).FirstOrDefault(x => x is not null), ignoreCase: true);
+        Assert.False(p.Unresolved, p.Reason);
+    }
+
     [Fact]
     public void Regsvr32_without_dll_is_unresolved()
     {

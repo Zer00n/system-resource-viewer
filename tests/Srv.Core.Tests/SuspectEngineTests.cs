@@ -54,6 +54,7 @@ public class SuspectEngineTests
     [InlineData("notepad", null)]
     [InlineData("chrome", null)]
     [InlineData("svc", null)]
+    [InlineData("wininet", null)]
     public void Lookalike_names(string stem, string? like) => Assert.Equal(like, SuspectEngine.Lookalike(stem));
 
     [Theory]
@@ -93,6 +94,8 @@ public class SuspectEngineTests
     [InlineData("腾讯科技(深圳)有限公司", "unsigned", null, true)]
     [InlineData("Acme", "unsigned", null, false)]
     [InlineData("Microsoft Corporation", "unknown", null, false)]
+    [InlineData("Microsoft Corporation", "valid", ".NET", false)]
+    [InlineData("Microsoft Corporation", "valid", ".NET Foundation Fake", true)]
     public void Vendor_claims(string company, string sig, string? signer, bool hit) =>
         Assert.Equal(hit, SuspectEngine.Score(Input([File(@"C:\Tools\x.exe", sig, signer, company)])).Any(s => s.Hits.Any(h => h.Rule == R.SigVendorClaimUnsigned)));
 

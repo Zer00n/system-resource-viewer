@@ -779,6 +779,11 @@ jobs:
             if (Get-Command UsoClient.exe -ErrorAction SilentlyContinue) { UsoClient.exe StartScan; Write-Host "Windows Update scan requested" }
             try { Get-DeliveryOptimizationStatus | Select-Object -First 3 | Format-Table -AutoSize | Out-String | Write-Host } catch { }
             Write-Host "search indexer: $((Get-Service WSearch -ErrorAction SilentlyContinue).Status)"
+            # Raw Active Setup stubs behind the two ORPHAN_PERSISTENCE background hits (to check the parser against).
+            foreach ($id in '{2C7339CF-2B09-4501-B3F3-F3508C9228ED}', '{89820200-ECBD-11cf-8B85-00AA005B4340}') {
+              $k = Get-Item "HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\$id" -ErrorAction SilentlyContinue
+              if ($k) { Write-Host "active setup $id stub: [$($k.GetValue('StubPath', $null, 'DoNotExpandEnvironmentNames'))]" }
+            }
             Start-Sleep -Seconds 30
             $null = Invoke-RestMethod "$base/api/collector/stop" -Method Post -Headers $h
             $null = Invoke-WebRequest "$base/api/inventory/scan" -Method Post -Headers $h -SkipHttpErrorCheck -TimeoutSec 300
