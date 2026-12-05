@@ -23,13 +23,15 @@ internal static class McpCommand
                               else D:\SystemResourceViewer\data)
           --no-redact         Do not mask passwords and tokens in command lines (settings: mcp.redact)
           --hide-user         Replace the user name in C:\Users\<name> paths (settings: mcp.hideUserName)
+          --fixture <path>    Replay a fixture (folder or .zip from 'srv-collector fixture export') instead of
+                              the data folder: its window end is "now" and file facts come from the fixture
 
         Claude Code:  claude mcp add srv -- "C:\Program Files\SystemResourceViewer\srv-collector.exe" mcp
         """;
 
     public static async Task<int> RunAsync(string[] args)
     {
-        string? dataDirArg = null;
+        string? dataDirArg = null, fixtureArg = null;
         bool? redact = null, hideUser = null;
         for (var i = 0; i < args.Length; i++)
         {
@@ -37,6 +39,9 @@ internal static class McpCommand
             {
                 case "--data-dir" when i + 1 < args.Length:
                     dataDirArg = args[++i];
+                    break;
+                case "--fixture" when i + 1 < args.Length:
+                    fixtureArg = args[++i];
                     break;
                 case "--no-redact":
                     redact = false;
@@ -52,6 +57,29 @@ internal static class McpCommand
                     Console.Error.WriteLine(Usage);
                     return 2;
             }
+        }
+
+        var version = typeof(McpCommand).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
+        using var stop = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        };
+
+        if (fixtureArg is not null)
+        {
+            if (!Srv.Storage.Fixtures.FixtureStore.IsFixture(fixtureArg))
+            {
+                Console.Error.WriteLine($"error: '{fixtureArg}' is not a fixture (no fixture.db).");
+                return 1;
+            }
+
+            using var fixture = Srv.Storage.Fixtures.FixtureStore.Open(fixtureArg);
+            var fctx = McpContext.FromFixture(fixture, new Redactor(redact ?? true, hideUser ?? false));
+            Console.Error.WriteLine($"srv mcp: replaying fixture {fixtureArg} ({fixture.Manifest.Scenario ?? "no label"}, {fixture.Manifest.FromUtc:O} to {fixture.Manifest.ToUtc:O}) read-only.");
+            await SrvMcpServer.RunStdioAsync(fctx, version, stop.Token);
+            return 0;
         }
 
         var dataDir = dataDirArg
@@ -70,14 +98,6 @@ internal static class McpCommand
             redactor,
             recent: RecentAsync,
             inspector: OperatingSystem.IsWindows() ? new WindowsProgramInspector() : null);
-        var version = typeof(McpCommand).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
-
-        using var stop = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            stop.Cancel();
-        };
         Console.Error.WriteLine($"srv mcp: serving {dataDir} read-only (redact {(redactor.Redacts ? "on" : "off")}, user names {(redactor.HidesUserName ? "hidden" : "shown")}).");
         await SrvMcpServer.RunStdioAsync(ctx, version, stop.Token);
         return 0;

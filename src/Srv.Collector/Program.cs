@@ -9,6 +9,9 @@ ReportCommand.UseUtf8();
 // srv-collector report ...     -> away reports as text
 // srv-collector sigcheck ...   -> native signature check on files or folders (diagnostic, CI)
 // srv-collector mcp ...        -> read-only MCP server over stdio for AI agents
+// srv-collector fixture ...    -> export a time window as a replayable fixture (M6)
+// srv-collector eval ...       -> rule recall and false positives on a fixture or the data folder (M6)
+// srv-collector capacity ...   -> data volume and own overhead per day (M6)
 var command = args.Length > 0 && !args[0].StartsWith('-') && args[0] != "/?" ? args[0] : null;
 var rest = command is null ? args : args[1..];
 switch (command)
@@ -31,6 +34,12 @@ switch (command)
         return SigCheckCommand.Run(rest);
     case "mcp":
         return await McpCommand.RunAsync(rest);
+    case "fixture":
+        return await EvalCommands.FixtureAsync(rest);
+    case "eval":
+        return await EvalCommands.EvalAsync(rest);
+    case "capacity":
+        return EvalCommands.Capacity(rest);
     default:
         Console.Error.WriteLine($"error: unknown command '{command}'");
         Console.Error.WriteLine();

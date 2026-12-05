@@ -30,6 +30,9 @@ internal static class AppCommand
           srv-collector report [options]    Print away reports from the database (see report --help)
           srv-collector service <command>   Service mode: install, uninstall, status (see service --help)
           srv-collector mcp [options]       Read-only MCP server for AI agents over stdio (see mcp --help)
+          srv-collector fixture <command>   Export a time window as a replayable fixture (see fixture --help)
+          srv-collector eval [options]      Check rule recall and false positives on a fixture (see eval --help)
+          srv-collector capacity [options]  Data volume and own CPU / memory per day (see capacity --help)
         """;
 
     public static async Task<int> RunAsync(string[] args)

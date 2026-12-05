@@ -2,6 +2,7 @@ using Srv.Core.Metrics;
 using Srv.Core.Pe;
 using Srv.Storage;
 using Srv.Storage.Events;
+using Srv.Storage.Fixtures;
 using Srv.Web;
 
 namespace Srv.Mcp;
@@ -22,7 +23,8 @@ public sealed class McpContext
         Func<int, CancellationToken, Task<RecentFrames>>? recent = null,
         Func<string, MarkOfTheWeb?>? motw = null,
         Func<string, PeInfo?>? peReader = null,
-        IProgramInspector? inspector = null)
+        IProgramInspector? inspector = null,
+        Func<string, FileStat?>? stat = null)
     {
         DataDir = dataDir;
         Redactor = redactor ?? new Redactor();
@@ -33,6 +35,8 @@ public sealed class McpContext
         Recent = recent ?? ((_, _) => Task.FromResult(new RecentFrames(null, "Recent metrics come from the collector's ring buffer; no collector is reachable from here.")));
         Motw = motw ?? MarkOfTheWeb.TryRead;
         PeReader = peReader ?? (p => OperatingSystem.IsWindows() ? Srv.Core.Pe.PeReader.TryRead(p) : null);
+        Stat = stat ?? DiskStat;
+        Inspector = inspector;
         Inventory = new InventoryStore(dataDir);
         Programs = new ProgramStore(dataDir) { ReadOnly = true };
         Sessions = new SessionStore(dataDir);
@@ -59,6 +63,14 @@ public sealed class McpContext
 
     public Func<string, PeInfo?> PeReader { get; }
 
+    /// <summary>Size and times of a file, or null when it does not exist or cannot be read.</summary>
+    public Func<string, FileStat?> Stat { get; }
+
+    public IProgramInspector? Inspector { get; }
+
+    /// <summary>Set when replaying a fixture (task book §9.1) instead of a live data folder.</summary>
+    public FixtureManifest? Fixture { get; private init; }
+
     public InventoryStore Inventory { get; }
 
     public ProgramStore Programs { get; }
@@ -70,6 +82,41 @@ public sealed class McpContext
     public AwayReportBuilder Reports { get; }
 
     public SuspectService Suspects { get; }
+
+    /// <summary>
+    /// A context over a fixture: its databases, its recorded file facts instead of the disk, its
+    /// window end as "now" and its source PC's time zone, so answers do not depend on this PC.
+    /// </summary>
+    public static McpContext FromFixture(FixtureStore fixture, Redactor? redactor = null) =>
+        new(
+            fixture.Directory,
+            redactor,
+            fixture.Zone(),
+            () => fixture.Manifest.ToUtc,
+            fixture.Manifest.SystemRoot,
+            fixture.Exists,
+            (_, _) => Task.FromResult(new RecentFrames(null, "This is a recorded fixture: the collector's in-memory ring buffer is not part of it. Use resource_hotspots for the per-minute records.")),
+            fixture.Motw,
+            fixture.Pe,
+            // Without recorded inspector facts the export used the profile store; so does the replay.
+            fixture.Files.Any(f => f.Facts is not null) ? fixture : null,
+            fixture.Stat)
+        {
+            Fixture = fixture.Manifest,
+        };
+
+    private static FileStat? DiskStat(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? new FileStat(info.Length, info.CreationTimeUtc, info.LastWriteTimeUtc) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Redacted, length-limited system text for an <c>_untrusted</c> field.</summary>
     public string? U(string? s) => McpLimits.Cut(Redactor.Text(s));
