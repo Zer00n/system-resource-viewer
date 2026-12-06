@@ -144,6 +144,8 @@ Windows 11 已经内置 Sysmon，但默认没有开启。打开网页后，“Sy
 Get-Service sysmon*            # 如果有输出，说明已经装了 Sysmon（System32 下的是内置版，否则是独立版）
 Enable-WindowsOptionalFeature -Online -FeatureName Sysmon
 sysmon -accepteula -i .\config\sysmon-recommended.xml
+#关闭sysmon，注意开启sysmon会导致删除文件时计算文件哈希值，会感觉删除文件很慢，建议平时关闭。
+Disable-WindowsOptionalFeature -Online -FeatureName Sysmon
 ```
 
 没有 Sysmon 时，采集器照样能统计磁盘，只是报告里不会有 Sysmon 这一部分。
